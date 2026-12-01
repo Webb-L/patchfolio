@@ -6,7 +6,7 @@
 
 desktop
 
-Linux x86_64、Windows x64、macOS arm64。Linux 覆盖 Wayland 和 X11。
+Linux x86_64 和 ARM64、Windows x64 和 ARM64、macOS arm64。Linux 覆盖 Wayland 和 X11。
 
 ## Stack
 

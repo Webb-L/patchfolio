@@ -71,22 +71,43 @@ jobs:
           - platform: Linux x64
             runner: ubuntu-24.04
             host: x86_64-unknown-linux-gnu
+            deb_arch: amd64
+            app_run_sha256: f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f
             artifact: patchfolio-linux-x64
             paths: |
               target/packages/patchfolio_*_x86_64.AppImage
               target/packages/patchfolio_*_amd64.deb
               target/packages/patchfolio-*-1.x86_64.rpm
               target/packages/patchfolio-*-1-x86_64.pkg.tar.zst
-              target/packages/patchfolio_*_x86_64.flatpak
-              target/packages/patchfolio_*_amd64.snap
+          - platform: Linux ARM64
+            runner: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-gnu
+            deb_arch: arm64
+            app_run_sha256: 072f17c0895a85c490282fe5395c5007e5fc75da727e553b3b8fb680feb11578
+            artifact: patchfolio-linux-arm64
+            paths: |
+              target/packages/patchfolio_*_aarch64.AppImage
+              target/packages/patchfolio_*_arm64.deb
+              target/packages/patchfolio-*-1.aarch64.rpm
+              target/packages/patchfolio-*-1-aarch64.pkg.tar.zst
           - platform: Windows x64
             runner: windows-2022
             host: x86_64-pc-windows-msvc
+            windows_arch: x64
             artifact: patchfolio-windows-x64
             paths: |
               target/packages/patchfolio_*_x64-setup.exe
               target/packages/patchfolio_*_x64_en-US.msi
               target/packages/patchfolio_*_x64-portable.zip
+          - platform: Windows ARM64
+            runner: windows-11-arm
+            host: aarch64-pc-windows-msvc
+            windows_arch: arm64
+            artifact: patchfolio-windows-arm64
+            paths: |
+              target/packages/patchfolio_*_arm64-setup.exe
+              target/packages/patchfolio_*_arm64_en-US.msi
+              target/packages/patchfolio_*_arm64-portable.zip
           - platform: macOS arm64
             runner: macos-15
             host: aarch64-apple-darwin
@@ -101,16 +122,15 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
           persist-credentials: false
 
-      - name: Check out the Linux packaging scripts
-        if: runner.os == 'Linux'
+      - name: Check out release packaging files
+        if: runner.os == 'Linux' || (runner.os == 'Windows' && runner.arch == 'ARM64')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
           path: release-workflow
           sparse-checkout: |
             .github/scripts/package-linux-native.sh
-            .github/scripts/package-flatpak.sh
-            .github/scripts/package-snap.sh
+            .github/packaging/windows-arm64.wxs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -121,8 +141,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc g++ clang pkg-config libfontconfig-dev libwayland-dev \
             libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1 \
-            rpm makepkg pacman-package-manager fakeroot libarchive-tools zstd gettext file \
-            flatpak snapd squashfs-tools
+            rpm makepkg pacman-package-manager fakeroot libarchive-tools zstd gettext file
+
+      - name: Select native Windows ARM64 Rust
+        if: runner.os == 'Windows' && runner.arch == 'ARM64'
+        shell: pwsh
+        run: rustup set default-host aarch64-pc-windows-msvc
 
       - name: Build the application and install cargo-packager
         shell: bash
@@ -140,13 +164,16 @@ jobs:
       - name: Package AppImage and DEB
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          APP_RUN_SHA256: ${{ matrix.app_run_sha256 }}
         run: |
           # shortcut: cargo-packager 0.11.8 caches AppRun with mode 0764. Remove when it installs mode 0755.
-          app_run="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage/AppRun-x86_64"
+          app_run_name="AppRun-$(uname -m)"
+          app_run="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage/$app_run_name"
           mkdir -p "$(dirname "$app_run")"
           curl --fail --silent --show-error --location --retry 3 --output "$app_run" \
-            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
-          printf '%s  %s\n' f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f "$app_run" | sha256sum --check
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/$app_run_name"
+          printf '%s  %s\n' "$APP_RUN_SHA256" "$app_run" | sha256sum --check
           chmod 0755 "$app_run"
 
           config=$(python3 - <<'PY'
@@ -171,25 +198,15 @@ jobs:
       - name: Package RPM and Arch Linux packages
         if: runner.os == 'Linux'
         shell: bash
-        run: bash release-workflow/.github/scripts/package-linux-native.sh "target/packages/patchfolio_${RELEASE_VERSION}_amd64.deb"
-
-      - name: Package Snap
-        if: runner.os == 'Linux'
-        shell: bash
-        run: bash release-workflow/.github/scripts/package-snap.sh "target/packages/patchfolio_${RELEASE_VERSION}_amd64.deb"
-
-      - name: Package Flatpak
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive --assumeyes --no-related flathub \
-            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
-          bash release-workflow/.github/scripts/package-flatpak.sh "target/packages/patchfolio_${RELEASE_VERSION}_amd64.deb"
+        env:
+          DEB_ARCH: ${{ matrix.deb_arch }}
+        run: bash release-workflow/.github/scripts/package-linux-native.sh "target/packages/patchfolio_${RELEASE_VERSION}_${DEB_ARCH}.deb"
 
       - name: Package NSIS, MSI, and ZIP with the Visual C++ runtime
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          WINDOWS_ARCH: ${{ matrix.windows_arch }}
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $installPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Redist.14.Latest -property installationPath
@@ -197,20 +214,40 @@ jobs:
             throw '未找到 Visual Studio 的可再分发组件。'
           }
 
-          $runtime = Get-ChildItem -Path "$installPath\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT\vcruntime140.dll" -File |
+          $runtime = Get-ChildItem -Path "$installPath\VC\Redist\MSVC\*\$env:WINDOWS_ARCH\Microsoft.VC*.CRT\vcruntime140.dll" -File |
             Sort-Object { [version]$_.Directory.Parent.Parent.Name } -Descending |
             Select-Object -First 1
           if (-not $runtime) {
-            throw '未找到 x64 vcruntime140.dll。'
+            throw "未找到 $env:WINDOWS_ARCH vcruntime140.dll。"
           }
 
-          Copy-Item -LiteralPath $runtime.FullName -Destination vcruntime140.dll
-          $config = @('resources = ["vcruntime140.dll"]', (Get-Content -LiteralPath Packager.toml -Raw))
+          $runtimeFiles = @($runtime)
+          if ($env:WINDOWS_ARCH -eq 'arm64') {
+            $runtimeFiles = @(Get-ChildItem -LiteralPath $runtime.Directory.FullName -Filter '*.dll' -File)
+          }
+          Copy-Item -LiteralPath $runtimeFiles.FullName -Destination .
+          $resources = ConvertTo-Json -InputObject @($runtimeFiles.Name) -Compress
+          $config = @("resources = $resources", (Get-Content -LiteralPath Packager.toml -Raw))
           Set-Content -LiteralPath Packager.ci.toml -Value $config -Encoding utf8NoBOM
-          cargo packager --config Packager.ci.toml --formats nsis,wix
+          if ($env:WINDOWS_ARCH -eq 'arm64') {
+            cargo packager --config Packager.ci.toml --formats nsis
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # cargo-packager 0.11.8 embeds WiX 3.11, which cannot build ARM64 MSIs.
+            $wixTools = Join-Path $env:RUNNER_TEMP 'wix'
+            dotnet tool install wix --version 5.0.2 --tool-path $wixTools
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $application = (Resolve-Path -LiteralPath 'target/release/patchfolio.exe').Path
+            & (Join-Path $wixTools 'wix.exe') build -arch arm64 `
+              -d "Version=$env:RELEASE_VERSION" -d "AppBinary=$application" -d "RuntimeDir=$($runtime.Directory.FullName)" `
+              release-workflow/.github/packaging/windows-arm64.wxs `
+              -o "target/packages/patchfolio_${env:RELEASE_VERSION}_arm64_en-US.msi"
+          } else {
+            cargo packager --config Packager.ci.toml --formats nsis,wix
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -LiteralPath @('target/release/patchfolio.exe', 'vcruntime140.dll') `
-            -DestinationPath "target/packages/patchfolio_${env:RELEASE_VERSION}_x64-portable.zip"
+          Compress-Archive -LiteralPath (@('target/release/patchfolio.exe') + $runtimeFiles.Name) `
+            -DestinationPath "target/packages/patchfolio_${env:RELEASE_VERSION}_${env:WINDOWS_ARCH}-portable.zip"
 
       - name: Package DMG, PKG, and app ZIP
         if: runner.os == 'macOS'
@@ -247,7 +284,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
-      - name: Download packages from all three platforms
+      - name: Download packages from all build targets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: patchfolio-*

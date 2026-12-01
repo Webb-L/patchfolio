@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-deb=$(realpath -- "${1:?请提供 Patchfolio 的 amd64 DEB 文件}")
+deb=$(realpath -- "${1:?请提供 Patchfolio 的 DEB 文件}")
 version=$(dpkg-deb --field "$deb" Version)
+case $(dpkg-deb --field "$deb" Architecture) in
+  amd64) package_arch=x86_64 ;;
+  arm64) package_arch=aarch64 ;;
+  *) printf 'DEB 架构必须为 amd64 或 arm64。\n' >&2; exit 1 ;;
+esac
 if [[ $(dpkg-deb --field "$deb" Package) != patchfolio ||
-      $(dpkg-deb --field "$deb" Architecture) != amd64 ||
       ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  printf '需要带稳定版本号的 Patchfolio amd64 DEB 文件。\n' >&2
+  printf '需要带稳定版本号的 Patchfolio DEB 文件。\n' >&2
   exit 1
 fi
 
@@ -25,7 +29,6 @@ Version: %{patchfolio_version}
 Release: 1
 Summary: Desktop Git history and diff viewer
 License: LicenseRef-Unspecified
-BuildArch: x86_64
 Requires: git >= 2.43
 Requires: libvulkan.so.1()(64bit)
 Requires: libEGL.so.1()(64bit)
@@ -48,16 +51,15 @@ cp -R --preserve=mode,timestamps "%{patchfolio_payload}/." "%{buildroot}/"
 %license %{_datadir}/doc/patchfolio/*.txt
 SPEC
 
-rpmbuild -bb --define "_topdir $build_dir/rpm" \
+rpmbuild -bb --target "$package_arch" --define "_topdir $build_dir/rpm" \
   --define "patchfolio_version $version" --define "patchfolio_payload $build_dir/payload" \
   "$build_dir/patchfolio.spec"
 
-printf 'pkgver=%s\n' "$version" > "$build_dir/arch/PKGBUILD"
+printf 'pkgver=%s\narch=(%s)\n' "$version" "$package_arch" > "$build_dir/arch/PKGBUILD"
 cat >> "$build_dir/arch/PKGBUILD" <<'PKGBUILD'
 pkgname=patchfolio
 pkgrel=1
 pkgdesc='Desktop Git history and diff viewer'
-arch=('x86_64')
 license=('LicenseRef-Unspecified')
 depends=('git>=2.43' 'glibc>=2.39' gcc-libs libxcb libxkbcommon libxkbcommon-x11
          wayland libglvnd vulkan-icd-loader)
@@ -72,11 +74,11 @@ PKGBUILD
 (
   cd "$build_dir/arch"
   PATCHFOLIO_PAYLOAD="$build_dir/payload" makepkg --nodeps --nosign \
-    PKGEXT=.pkg.tar.zst "PKGDEST=$build_dir/out"
+    "CARCH=$package_arch" PKGEXT=.pkg.tar.zst "PKGDEST=$build_dir/out"
 )
 
-rpm="$build_dir/rpm/RPMS/x86_64/patchfolio-${version}-1.x86_64.rpm"
-arch_package="$build_dir/out/patchfolio-${version}-1-x86_64.pkg.tar.zst"
+rpm="$build_dir/rpm/RPMS/$package_arch/patchfolio-${version}-1.$package_arch.rpm"
+arch_package="$build_dir/out/patchfolio-${version}-1-$package_arch.pkg.tar.zst"
 if [[ ! -s $rpm || ! -s $arch_package ]]; then
   printf 'RPM 或 Arch 安装包缺失或为空。\n' >&2
   exit 1

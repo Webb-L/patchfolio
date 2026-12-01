@@ -116,7 +116,9 @@ cargo packager --release
 | 原生构建目标 | 安装产物与检查 |
 | --- | --- |
 | `x86_64-unknown-linux-gnu` | AppImage，分别在 Wayland、X11 验收。 |
+| `aarch64-unknown-linux-gnu` | AppImage、DEB、RPM 和 Arch Linux ARM 包，原生安装及启动验收。 |
 | `x86_64-pc-windows-msvc` | Windows x64 安装程序，原生安装与启动验收。 |
+| `aarch64-pc-windows-msvc` | Windows ARM64 的 NSIS、MSI 和免安装 ZIP，原生安装及启动验收。 |
 | `aarch64-apple-darwin` | macOS arm64 DMG，原生装载与启动验收。 |
 
 发布前按阶段验证打开仓库、Git 读写、键盘和读屏。用 `.gitignore` 排除 `target/` 与生成的安装包。临时夹具和用户配置保存在各自运行目录，发布凭据由对应平台安全注入。[运行与验收指南](specs/001-patchfolio/quickstart.md) · [cargo-packager 配置](https://github.com/crabnebula-dev/cargo-packager#configuration)

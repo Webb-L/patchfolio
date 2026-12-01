@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Patchfolio (ARM64)" Manufacturer="Patchfolio"
+           Version="$(var.Version)" Language="1033" Scope="perMachine"
+           UpgradeCode="92897023-6CBF-54CA-BC7F-C0B984BD1ADC">
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Patchfolio (ARM64) is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Patchfolio ARM64">
+        <Component Id="PatchfolioApp" Bitness="always64">
+          <File Id="PatchfolioExe" Name="patchfolio.exe" Source="$(var.AppBinary)" KeyPath="yes">
+            <Shortcut Id="PatchfolioStartMenu" Directory="ProgramMenuFolder"
+                      Name="Patchfolio (ARM64)" WorkingDirectory="INSTALLFOLDER" Advertise="yes" />
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Patchfolio" Title="Patchfolio (ARM64)" Level="1">
+      <ComponentRef Id="PatchfolioApp" />
+      <Files Directory="INSTALLFOLDER" Include="$(var.RuntimeDir)/*.dll" />
+    </Feature>
+  </Package>
+</Wix>
