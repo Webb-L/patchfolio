@@ -1,0 +1,1757 @@
+_version: 2
+open:
+  en: Open repository
+  zh-CN: 打开仓库
+recent_folders:
+  en: Recently opened folders
+  zh-CN: 最近打开的文件夹
+recent_projects:
+  en: Recent projects
+  zh-CN: 最近打开的项目
+remove_recent_project:
+  en: Remove from recent projects
+  zh-CN: 从最近列表移除
+back_to_projects:
+  en: Back to recent projects
+  zh-CN: 返回最近打开的项目
+switch_folder:
+  en: "Switch folder (current folder is %{folder})"
+  zh-CN: "切换文件夹（当前为 %{folder}）"
+recent_folders_load_failed:
+  en: Could not read recently opened folders
+  zh-CN: 无法读取最近打开的文件夹
+recent_folders_save_failed:
+  en: Could not save recently opened folders
+  zh-CN: 无法保存最近打开的文件夹
+repositories:
+  en: Repositories
+  zh-CN: 仓库
+dashboard:
+  en: Dashboard
+  zh-CN: 仪表盘
+dashboard_worktrees:
+  en: Repositories and worktrees
+  zh-CN: 仓库与工作树
+dashboard_changed:
+  en: Local changes
+  zh-CN: 有本地改动
+dashboard_files:
+  en: "%{count} changed files"
+  zh-CN: "%{count} 个变更文件"
+dashboard_coverage:
+  en: "Status read for %{ready} of %{total} entries"
+  zh-CN: "已读取 %{total} 个条目中的 %{ready} 个"
+dashboard_open_changes:
+  en: "View changes for %{target}"
+  zh-CN: "查看 %{target} 的变更"
+history:
+  en: History
+  zh-CN: 历史
+changes:
+  en: Changes
+  zh-CN: 变更
+dashboard_all_worktrees:
+  en: "All worktrees"
+  zh-CN: "全部工作树"
+dashboard_attention:
+  en: "Needs attention"
+  zh-CN: "需关注"
+dashboard_sync_pending:
+  en: "To sync"
+  zh-CN: "待同步"
+dashboard_search:
+  en: "Search name, path or branch"
+  zh-CN: "搜索仓库名、路径或分支"
+dashboard_showing:
+  en: "%{shown} of %{total}"
+  zh-CN: "%{shown} / %{total} 项"
+dashboard_no_matches:
+  en: "No worktrees match the current filter."
+  zh-CN: "没有符合当前筛选的工作树。"
+dashboard_staged:
+  en: "%{count} staged"
+  zh-CN: "暂存 %{count}"
+dashboard_unstaged:
+  en: "%{count} unstaged"
+  zh-CN: "未暂存 %{count}"
+dashboard_untracked:
+  en: "%{count} untracked"
+  zh-CN: "未跟踪 %{count}"
+dashboard_conflicts:
+  en: "%{count} in conflict"
+  zh-CN: "冲突 %{count}"
+dashboard_operation:
+  en: "Git operation in progress"
+  zh-CN: "Git 操作进行中"
+dashboard_select:
+  en: "Select %{target} for batch actions"
+  zh-CN: "选择 %{target} 进行批量操作"
+dashboard_clear_selection:
+  en: "Clear selection"
+  zh-CN: "清除选择"
+dashboard_sync_loading:
+  en: "Checking sync…"
+  zh-CN: "正在比较上游…"
+dashboard_sync_error:
+  en: "Sync check failed"
+  zh-CN: "同步比较失败"
+dashboard_sync_no_upstream:
+  en: "No upstream"
+  zh-CN: "无上游"
+dashboard_sync_missing:
+  en: "Upstream missing"
+  zh-CN: "上游缺失"
+dashboard_sync_current:
+  en: "Up to date"
+  zh-CN: "与上游一致"
+dashboard_sync_ahead:
+  en: "↑ Ahead %{count}"
+  zh-CN: "↑ 领先 %{count}"
+dashboard_sync_behind:
+  en: "↓ Behind %{count}"
+  zh-CN: "↓ 落后 %{count}"
+dashboard_sync_diverged:
+  en: "Diverged ↑%{ahead} ↓%{behind}"
+  zh-CN: "已分叉 ↑%{ahead} ↓%{behind}"
+dashboard_sync_local:
+  en: "Compared against the locally stored upstream ref"
+  zh-CN: "比较本地保存的上游引用"
+dashboard_activity:
+  en: "Recent activity"
+  zh-CN: "近期活动"
+dashboard_activity_all:
+  en: "All"
+  zh-CN: "全部"
+dashboard_activity_commits:
+  en: "Commits"
+  zh-CN: "提交"
+dashboard_activity_operations:
+  en: "HEAD operations"
+  zh-CN: "HEAD 操作"
+dashboard_activity_commit:
+  en: "Local commit"
+  zh-CN: "本地提交"
+dashboard_activity_operation:
+  en: "HEAD operation"
+  zh-CN: "HEAD 操作"
+dashboard_activity_error:
+  en: "Some activity could not be read"
+  zh-CN: "部分活动读取失败"
+dashboard_activity_empty:
+  en: "No activity of this type yet."
+  zh-CN: "暂无此类活动。"
+dashboard_back:
+  en: "Back to dashboard"
+  zh-CN: "返回仪表盘"
+dashboard_batch_title:
+  en: "Batch %{action}"
+  zh-CN: "批量 %{action}"
+dashboard_batch_selected:
+  en: "Batch actions (%{count})"
+  zh-CN: "批量操作（%{count}）"
+dashboard_select_shown:
+  en: "Select results"
+  zh-CN: "选中筛选结果"
+dashboard_batch_view:
+  en: "View batch queue"
+  zh-CN: "查看批量队列"
+dashboard_batch_confirm_fetch:
+  en: "Review the worktrees and their upstream remotes before starting Fetch."
+  zh-CN: "请核对各工作树和对应的上游远端，再开始 Fetch。"
+dashboard_batch_confirm_pull:
+  en: "Review each worktree and upstream branch. Pull updates the local branch only when it can fast-forward."
+  zh-CN: "请核对工作树和上游分支。Pull 仅在本地分支可以快进时更新工作树。"
+dashboard_batch_confirm_push:
+  en: "Review the commits and upstream branches. Push sends the displayed commits with a fast-forward push."
+  zh-CN: "请核对提交和上游分支。Push 将按常规推送规则发送所列提交。"
+dashboard_batch_commit:
+  en: "Local commit %{id}"
+  zh-CN: "本地提交 %{id}"
+dashboard_batch_preparing:
+  en: "Checking upstream remotes…"
+  zh-CN: "正在核对上游远端…"
+dashboard_batch_start:
+  en: "Start %{action}"
+  zh-CN: "开始 %{action}"
+dashboard_batch_running:
+  en: "Batch %{action} in progress…"
+  zh-CN: "正在批量 %{action}…"
+dashboard_batch_running_item:
+  en: "%{action} in progress…"
+  zh-CN: "正在 %{action}…"
+dashboard_batch_stop:
+  en: "Stop remaining items"
+  zh-CN: "停止剩余队列"
+dashboard_batch_stopping:
+  en: "Finishing the active %{action}. The remaining items have stopped."
+  zh-CN: "当前 %{action} 将继续完成，剩余项目已停止。"
+dashboard_batch_finished:
+  en: "%{action} queue finished."
+  zh-CN: "批量 %{action} 队列已结束。"
+dashboard_batch_retry:
+  en: "Retry failed or stopped items"
+  zh-CN: "重试失败和已停止项"
+dashboard_batch_ready:
+  en: "Ready"
+  zh-CN: "可以执行"
+dashboard_batch_waiting:
+  en: "Waiting"
+  zh-CN: "等待执行"
+dashboard_batch_success:
+  en: "%{action} succeeded"
+  zh-CN: "%{action} 成功"
+dashboard_batch_failed:
+  en: "%{action} failed"
+  zh-CN: "%{action} 失败"
+dashboard_batch_stopped:
+  en: "Stopped"
+  zh-CN: "已停止"
+dashboard_batch_skipped:
+  en: "Skipped"
+  zh-CN: "已跳过"
+dashboard_batch_no_target:
+  en: "Upstream remote unavailable"
+  zh-CN: "上游远端不可用"
+dashboard_batch_no_remote:
+  en: "The current branch has no remote upstream configured."
+  zh-CN: "当前分支未配置远端上游。"
+dashboard_batch_invalid:
+  en: "The configured upstream remote is missing or invalid."
+  zh-CN: "上游远端不存在或配置无效。"
+dashboard_batch_need_branch:
+  en: "This operation needs one configured upstream branch."
+  zh-CN: "此操作需要配置唯一的上游分支。"
+dashboard_batch_need_commit:
+  en: "The current branch has no commits to push."
+  zh-CN: "当前分支尚无可推送的提交。"
+dashboard_batch_multiple_push_urls:
+  en: "The upstream remote has more than one Push URL."
+  zh-CN: "此上游远端配置了多个推送地址。"
+dashboard_batch_conflict:
+  en: "These worktrees use different configurations for this remote."
+  zh-CN: "这些工作树对同一远端使用了不同的配置。"
+dashboard_batch_stale:
+  en: "The worktree, branch, commit or upstream configuration changed. Review the target again."
+  zh-CN: "工作树、分支、提交或上游配置已变化，请重新确认。"
+settings:
+  en: Settings
+  zh-CN: 设置
+back:
+  en: Back
+  zh-CN: 返回
+language:
+  en: Language
+  zh-CN: 界面语言
+appearance:
+  en: Appearance
+  zh-CN: 外观
+theme_palette:
+  en: Color theme
+  zh-CN: 主题配色
+theme_classic:
+  en: Classic Blue
+  zh-CN: 经典蓝
+theme_celadon:
+  en: Celadon
+  zh-CN: 青瓷
+theme_dusk:
+  en: Violet Dusk
+  zh-CN: 暮紫
+theme_sand:
+  en: Warm Sand
+  zh-CN: 暖砂
+theme_mist_blue:
+  en: Mist Blue
+  zh-CN: 雾蓝
+theme_moss:
+  en: Moss Green
+  zh-CN: 苔绿
+theme_rose:
+  en: Wild Rose
+  zh-CN: 蔷薇
+theme_ink:
+  en: Ink
+  zh-CN: 素墨
+system:
+  en: Follow system
+  zh-CN: 跟随系统
+chinese:
+  en: 简体中文
+  zh-CN: 简体中文
+english:
+  en: English
+  zh-CN: English
+light:
+  en: Light
+  zh-CN: 浅色
+dark:
+  en: Dark
+  zh-CN: 深色
+empty:
+  en: Open a Git repository
+  zh-CN: 打开一个 Git 仓库
+choose:
+  en: Open a Git repository or choose a parent folder to review its repositories together.
+  zh-CN: 打开一个 Git 仓库，或选择父文件夹，一起查看多个仓库的变更与历史。
+worktree:
+  en: Worktree
+  zh-CN: 工作树
+branch:
+  en: Branch
+  zh-CN: 分支
+head:
+  en: Current commit
+  zh-CN: 当前提交
+detached:
+  en: Detached HEAD
+  zh-CN: 分离的 HEAD
+unborn:
+  en: No commits yet
+  zh-CN: 尚无提交
+view_changes:
+  en: View changes
+  zh-CN: 查看变更
+resize:
+  en: Repository sidebar width
+  zh-CN: 仓库侧栏宽度
+opening:
+  en: Opening repository…
+  zh-CN: 正在打开仓库…
+open_failed:
+  en: "Could not open %{path}"
+  zh-CN: "无法打开 %{path}"
+notice_details:
+  en: Show details
+  zh-CN: 查看详情
+notice_dismiss:
+  en: Dismiss message
+  zh-CN: 关闭提示
+picker_failed:
+  en: Could not open the folder chooser
+  zh-CN: 无法打开目录选择器
+load_failed:
+  en: Could not read settings
+  zh-CN: 无法读取设置
+save_failed:
+  en: Could not save settings
+  zh-CN: 无法保存设置
+git_missing:
+  en: Check that the folder still exists and Git 2.43 or later is installed.
+  zh-CN: 请检查目录是否存在，以及是否已安装 Git 2.43 或更新版本。
+git_old:
+  en: "Git 2.43 or later is required. Detected %{version}."
+  zh-CN: "需要 Git 2.43 或更新版本。检测到 %{version}。"
+unknown_version:
+  en: an unrecognized version
+  zh-CN: 未识别的版本
+refresh:
+  en: Refresh repository
+  zh-CN: 刷新仓库
+diff_title:
+  en: "Diff"
+  zh-CN: "差异"
+diff_files:
+  en: "Files"
+  zh-CN: "文件"
+diff_changed:
+  en: "Changed files · %{count}"
+  zh-CN: "变更文件 · %{count}"
+diff_base:
+  en: "Base"
+  zh-CN: "基准"
+diff_target:
+  en: "Target"
+  zh-CN: "目标"
+diff_swap:
+  en: "Swap"
+  zh-CN: "交换"
+diff_exit_compare:
+  en: "Exit comparison"
+  zh-CN: "退出比较"
+diff_pair:
+  en: "Side by side"
+  zh-CN: "并排"
+diff_unified:
+  en: "Unified"
+  zh-CN: "统一"
+diff_expand:
+  en: "Expand"
+  zh-CN: "放大"
+diff_restore:
+  en: "Restore"
+  zh-CN: "退出放大"
+diff_index:
+  en: "Index"
+  zh-CN: "暂存区"
+diff_worktree:
+  en: "Working tree"
+  zh-CN: "工作区"
+diff_added:
+  en: "Added"
+  zh-CN: "新增"
+diff_deleted:
+  en: "Deleted"
+  zh-CN: "删除"
+diff_modified:
+  en: "Modified"
+  zh-CN: "修改"
+diff_copied:
+  en: "Copied"
+  zh-CN: "复制"
+diff_renamed:
+  en: "Renamed"
+  zh-CN: "重命名"
+diff_type:
+  en: "Type changed"
+  zh-CN: "类型变化"
+diff_conflict:
+  en: "Conflict"
+  zh-CN: "冲突"
+diff_context:
+  en: "Context"
+  zh-CN: "上下文"
+diff_pick:
+  en: "Select a commit to review its changes."
+  zh-CN: "选择一条提交以查看文件差异。"
+diff_loading_files:
+  en: "Loading changed files…"
+  zh-CN: "正在读取变更文件…"
+diff_loading_file:
+  en: "Loading file diff…"
+  zh-CN: "正在读取文件差异…"
+diff_empty:
+  en: "No files differ between these endpoints."
+  zh-CN: "两个端点之间没有文件差异。"
+diff_binary:
+  en: "Binary file · Text comparison unavailable"
+  zh-CN: "二进制文件 · 无文本差异"
+diff_unmerged:
+  en: "Unresolved conflict · Index contains multiple versions"
+  zh-CN: "待解决冲突 · 暂存区包含多个版本"
+diff_metadata:
+  en: "File metadata changed · No changed text lines"
+  zh-CN: "文件元数据已变更 · 没有文本行变化"
+diff_error:
+  en: "Could not read the diff"
+  zh-CN: "读取差异失败"
+diff_retry:
+  en: "Reload"
+  zh-CN: "重新读取"
+diff_reference:
+  en: "Branch, tag or commit"
+  zh-CN: "分支、标签或提交"
+diff_apply:
+  en: "Use revision"
+  zh-CN: "使用此版本"
+diff_cancel:
+  en: "Cancel"
+  zh-CN: "取消"
+diff_code:
+  en: "Diff lines"
+  zh-CN: "差异行"
+diff_old_line:
+  en: "Base line %{line}"
+  zh-CN: "基准第 %{line} 行"
+diff_new_line:
+  en: "Target line %{line}"
+  zh-CN: "目标第 %{line} 行"
+diff_no_newline:
+  en: "No newline at end of file"
+  zh-CN: "文件末尾无换行"
+diff_compare:
+  en: "Compare revisions"
+  zh-CN: "比较版本"
+diff_narrow:
+  en: "More width is needed for side-by-side review"
+  zh-CN: "加宽窗口可使用并排视图"
+diff_repository:
+  en: "Repository"
+  zh-CN: "仓库"
+diff_select:
+  en: "Select"
+  zh-CN: "选择"
+diff_parent:
+  en: "Parent"
+  zh-CN: "父提交"
+diff_resize:
+  en: File list width
+  zh-CN: 文件列表宽度
+history_list:
+  en: Commit graph
+  zh-CN: 提交图
+history_filters:
+  en: Filters
+  zh-CN: 筛选
+history_keyword:
+  en: Keyword
+  zh-CN: 关键词
+history_author:
+  en: Author
+  zh-CN: 作者
+history_since:
+  en: Since
+  zh-CN: 起始日期
+history_until:
+  en: Until
+  zh-CN: 截止日期
+history_path:
+  en: Repository-relative path
+  zh-CN: 仓库相对路径
+history_refs:
+  en: References
+  zh-CN: 引用
+history_apply:
+  en: Apply filters
+  zh-CN: 应用筛选
+history_clear:
+  en: Clear filters
+  zh-CN: 清除筛选
+history_nomatch:
+  en: No commits match these filters.
+  zh-CN: 没有符合筛选条件的提交。
+history_loading:
+  en: Loading commits…
+  zh-CN: 正在加载提交…
+history_more:
+  en: Load more commits
+  zh-CN: 加载更多提交
+history_count:
+  en: "%{count} commits loaded"
+  zh-CN: "已加载 %{count} 条提交"
+history_end:
+  en: "End of history · %{count} commits"
+  zh-CN: "已到历史末尾 · %{count} 条提交"
+history_failure:
+  en: Could not load history
+  zh-CN: 无法加载历史
+history_stale:
+  en: The previous selection is outside the current history.
+  zh-CN: 之前选择的提交已不在当前历史中。
+history_subject:
+  en: Commit
+  zh-CN: 提交信息
+history_date:
+  en: Date
+  zh-CN: 日期
+history_hash:
+  en: Hash
+  zh-CN: 哈希
+history_parents:
+  en: Parents
+  zh-CN: 父提交
+history_root:
+  en: Root commit
+  zh-CN: 根提交
+history_compare:
+  en: Compare with selected commit
+  zh-CN: 与已选提交比较
+history_cursor:
+  en: "Use arrow keys to move, Enter to review, Shift+Enter to compare."
+  zh-CN: "方向键移动，Enter 审阅，Shift+Enter 与已选提交比较。"
+history_resize:
+  en: Commit graph height
+  zh-CN: 提交图高度
+history_watch_error:
+  en: Could not monitor repository changes
+  zh-CN: 无法监控仓库变化
+history_refresh_error:
+  en: Could not refresh repository
+  zh-CN: 无法刷新仓库
+history_graph:
+  en: Graph
+  zh-CN: 提交图
+inspect_open:
+  en: Inspect revision
+  zh-CN: 审阅版本
+inspect_details:
+  en: Commit details
+  zh-CN: 提交详情
+inspect_message:
+  en: Commit message
+  zh-CN: 提交消息
+inspect_history:
+  en: File history
+  zh-CN: 文件历史
+inspect_blame:
+  en: Blame
+  zh-CN: 逐行追溯
+inspect_version:
+  en: Version
+  zh-CN: 版本
+inspect_loading:
+  en: Loading revision…
+  zh-CN: 正在读取版本…
+inspect_select_file:
+  en: Select a changed file to inspect its history.
+  zh-CN: 请选择变更文件以查看其历史。
+inspect_unavailable:
+  en: Choose a commit endpoint to view its details.
+  zh-CN: 请选择提交端点以查看详情。
+inspect_no_file_version:
+  en: No committed version of this file exists at the selected endpoints.
+  zh-CN: 所选端点没有此文件可追溯的提交版本。
+inspect_failed:
+  en: Could not read the selected revision
+  zh-CN: 无法读取所选版本
+inspect_empty:
+  en: No records at this revision.
+  zh-CN: 此版本没有记录。
+inspect_blame_row:
+  en: "Line %{line} · %{author} · %{time} · %{id} · %{path}:%{origin}"
+  zh-CN: "第 %{line} 行 · %{author} · %{time} · %{id} · %{path}:%{origin}"
+history_end_one:
+  en: End of history · 1 commit
+  zh-CN: 已到历史末尾 · 1 条提交
+repository_actions:
+  en: "Repository actions"
+  zh-CN: "仓库操作"
+repo_init:
+  en: "Initialize repository"
+  zh-CN: "初始化仓库"
+repo_clone:
+  en: "Clone repository"
+  zh-CN: "克隆仓库"
+repo_branch_create:
+  en: "Create branch"
+  zh-CN: "创建分支"
+repo_branch_switch:
+  en: "Switch branch"
+  zh-CN: "切换分支"
+repo_branch_rename:
+  en: "Rename branch"
+  zh-CN: "重命名分支"
+repo_branch_delete:
+  en: "Delete merged branch"
+  zh-CN: "删除已合并分支"
+repo_remote_add:
+  en: "Add remote"
+  zh-CN: "添加远程"
+repo_remote_edit:
+  en: "Change remote URL"
+  zh-CN: "修改远程地址"
+repo_remote_remove:
+  en: "Remove remote"
+  zh-CN: "移除远程"
+repo_fetch:
+  en: "Fetch"
+  zh-CN: "获取（Fetch）"
+repo_pull:
+  en: "Pull"
+  zh-CN: "拉取（Pull）"
+repo_push:
+  en: "Push"
+  zh-CN: "推送（Push）"
+repo_destination:
+  en: "Destination folder (absolute path)"
+  zh-CN: "目标目录（绝对路径）"
+repo_source:
+  en: "Clone URL or local path"
+  zh-CN: "克隆地址或本地路径"
+repo_new_branch:
+  en: "New branch name"
+  zh-CN: "新分支名称"
+repo_start:
+  en: "Starting reference (HEAD or full ref name)"
+  zh-CN: "起始引用（HEAD 或完整引用名）"
+repo_local_branch:
+  en: "Local branch name"
+  zh-CN: "本地分支名称"
+repo_remote:
+  en: "Remote name"
+  zh-CN: "远程名称"
+repo_remote_branch:
+  en: "Branch on remote"
+  zh-CN: "远程分支名称"
+repo_address:
+  en: "New URL or local path"
+  zh-CN: "新地址或本地路径"
+repo_apply:
+  en: "Run action"
+  zh-CN: "执行操作"
+repo_reload:
+  en: "Refresh branches and remotes"
+  zh-CN: "刷新分支与远程"
+repo_running:
+  en: "%{action} in progress…"
+  zh-CN: "正在执行%{action}…"
+repo_complete:
+  en: "%{action} completed."
+  zh-CN: "已完成%{action}。"
+repo_opened:
+  en: "Opened repository at %{path}"
+  zh-CN: "已打开仓库 %{path}"
+repo_auth_failed:
+  en: "Authentication failed. Check your Git credential helper or SSH identity, then retry."
+  zh-CN: "认证失败。请检查 Git 凭据助手或 SSH 身份后重试。"
+repo_permission:
+  en: "Access denied. Check repository permissions, branch protection and your Git credentials before retrying."
+  zh-CN: "访问被拒绝。请检查仓库权限、分支保护规则和 Git 凭据后重试。"
+repo_diverged:
+  en: "Git rejected the update. Fetch and compare the branches, then integrate the changes before retrying."
+  zh-CN: "Git 拒绝了更新。请先获取远程引用、比较分支并整合改动，再重试。"
+repo_exists:
+  en: "This name or destination already exists. Check the current branches and remotes, or choose an empty destination folder."
+  zh-CN: "名称或目标目录已存在。请核对分支与远程名称，或选择一个空的目标目录。"
+repo_protected:
+  en: "Git protected existing changes or a checked-out branch. Review the worktree and branch state before retrying."
+  zh-CN: "Git 已保护现有改动或正在使用的分支。请核对工作树与分支状态后重试。"
+repo_git_failed:
+  en: "Git could not finish. Check the destination and repository state before retrying. For a network operation, fetch to verify which refs were updated."
+  zh-CN: "Git 未完成操作。请核对目标与仓库状态后重试。网络操作可通过获取远程引用核对哪些更新已生效。"
+repo_invalid:
+  en: "Check the destination path, address and reference names. For synchronization, select a local branch and enter a configured remote name."
+  zh-CN: "请核对目标路径、远程地址与引用名称。同步前请切换到本地分支，并输入已配置的远程名称。"
+repo_conflicts:
+  en: "This worktree has unresolved conflicts. Review the conflicted files and complete or abort the operation with Git before retrying."
+  zh-CN: "此工作树存在未解决的冲突。请检查冲突文件，用 Git 完成或中止当前操作后重试。"
+repo_stale:
+  en: "Repository state changed. Review the refreshed branch and remote details, then retry."
+  zh-CN: "仓库状态已变化。请核对刷新后的分支和远程信息，再重试。"
+repo_reload_failed:
+  en: "Could not refresh repository state. Refresh again to check the result."
+  zh-CN: "无法刷新仓库状态。请再次刷新以核对实际结果。"
+repo_open_existing:
+  en: "Open repository at destination"
+  zh-CN: "打开目标目录中的仓库"
+changes_unstaged:
+  en: "Unstaged"
+  zh-CN: "未暂存"
+changes_staged:
+  en: "Staged"
+  zh-CN: "已暂存"
+changes_partially_staged:
+  en: "Partially staged"
+  zh-CN: "部分暂存"
+changes_select_files:
+  en: "Select"
+  zh-CN: "选择"
+changes_selected_count:
+  en: "%{count} files selected"
+  zh-CN: "已选择 %{count} 个文件"
+changes_selected_worktrees:
+  en: "%{count} files selected across %{worktrees} worktrees"
+  zh-CN: "已选择 %{worktrees} 个工作树的 %{count} 个文件"
+changes_stage_selection:
+  en: "Stage selected files"
+  zh-CN: "暂存所选文件"
+changes_unstage_selection:
+  en: "Unstage selected files"
+  zh-CN: "取消暂存所选文件"
+changes_file:
+  en: "Whole file"
+  zh-CN: "整个文件"
+changes_hunk:
+  en: "Hunk"
+  zh-CN: "差异块"
+changes_pick:
+  en: "Select a file to review its changes."
+  zh-CN: "选择文件以审阅变更。"
+changes_review:
+  en: File comparison
+  zh-CN: 文件对比
+changes_pick_target:
+  en: Select a repository, worktree, or file to review changes.
+  zh-CN: 选择仓库、工作树或文件以查看变更。
+changes_select_worktree:
+  en: Select worktree
+  zh-CN: 选择工作树
+changes_commit_target_required:
+  en: Select a worktree for commit or amend.
+  zh-CN: 请选择提交或修订所用的工作树。
+changes_commit_target:
+  en: Commit target
+  zh-CN: 提交目标
+changes_no_staged:
+  en: No files staged
+  zh-CN: 无已暂存文件
+changes_staged_count:
+  en: "%{count} files staged"
+  zh-CN: "已暂存 %{count} 个文件"
+tree_select_all:
+  en: "Select all"
+  zh-CN: "全选"
+tree_expand_all:
+  en: Expand all
+  zh-CN: 全部展开
+tree_collapse_all:
+  en: Collapse all
+  zh-CN: 全部折叠
+changes_stage_file:
+  en: "Stage file"
+  zh-CN: "暂存文件"
+changes_stage_hunk:
+  en: "Stage hunk"
+  zh-CN: "暂存差异块"
+changes_stage_line:
+  en: "Stage line"
+  zh-CN: "暂存所选行"
+changes_unstage_file:
+  en: "Unstage file"
+  zh-CN: "取消暂存文件"
+changes_unstage_hunk:
+  en: "Unstage hunk"
+  zh-CN: "取消暂存差异块"
+changes_unstage_line:
+  en: "Unstage line"
+  zh-CN: "取消暂存所选行"
+changes_message:
+  en: "Commit message"
+  zh-CN: "提交消息"
+changes_message_required:
+  en: "Enter a commit message."
+  zh-CN: "请输入提交消息。"
+changes_commit:
+  en: "Commit staged changes"
+  zh-CN: "提交已暂存的变更"
+changes_amend:
+  en: "Amend last commit…"
+  zh-CN: "修订上次提交…"
+changes_confirm:
+  en: "Confirm amend"
+  zh-CN: "确认修订"
+changes_confirm_target:
+  en: "Amend commit %{head} in %{path} using the staged changes and this message?"
+  zh-CN: "修订提交 %{head}（%{path}），使用当前暂存内容和这条消息？"
+changes_committed:
+  en: "Staged changes committed."
+  zh-CN: "已提交暂存区的变更。"
+changes_amended:
+  en: "Commit amended."
+  zh-CN: "已修订提交。"
+changes_staged_ok:
+  en: "Selection staged."
+  zh-CN: "已暂存所选内容。"
+changes_unstaged_ok:
+  en: "Selection unstaged."
+  zh-CN: "已取消暂存所选内容。"
+changes_writing:
+  en: "Updating repository…"
+  zh-CN: "正在更新仓库…"
+changes_read_error:
+  en: "Could not load changes. Refresh the repository to retry."
+  zh-CN: "读取变更失败。请刷新仓库后重试。"
+changes_write_error:
+  en: "Git could not finish. Review the changes and retry."
+  zh-CN: "Git 未完成操作。请核对变更后重试。"
+changes_stale:
+  en: "The selected Git state changed. Review the refreshed changes and select again."
+  zh-CN: "所选 Git 状态已变化。请核对刷新后的变更并重新选择。"
+changes_worktree_removed:
+  en: "Worktree %{target} is no longer in this project. Select another worktree to continue."
+  zh-CN: "工作树 %{target} 已不在当前项目中。请选择其他工作树继续。"
+changes_stage_lines:
+  en: "Stage %{count} lines"
+  zh-CN: "暂存 %{count} 行"
+changes_unstage_lines:
+  en: "Unstage %{count} lines"
+  zh-CN: "取消暂存 %{count} 行"
+changes_commit_error:
+  en: "The commit failed. Your message is retained. Check the staged changes, commit hooks, identity and signing settings before retrying."
+  zh-CN: "提交失败，已保留提交消息。请检查暂存内容、提交钩子、身份和签名设置后重试。"
+repo_choose_path:
+  en: "Browse for a local path"
+  zh-CN: "选择本地路径"
+repo_load_address:
+  en: "Load current fetch URL"
+  zh-CN: "读取当前获取地址"
+repo_confirm:
+  en: "Confirm action"
+  zh-CN: "确认操作"
+repo_confirm_delete:
+  en: "Delete the merged local branch %{target} in %{path}?"
+  zh-CN: "确认删除 %{path} 中已合并的本地分支 %{target}？"
+repo_confirm_remove:
+  en: "Remove remote %{target} from %{path}, including its configuration and remote-tracking refs?"
+  zh-CN: "确认从 %{path} 移除远程 %{target}，同时移除其配置和远程跟踪引用？"
+repo_confirm_pull:
+  en: "Integrate %{target} into the current branch in %{path} using the Git pull settings for this repository?"
+  zh-CN: "确认按此仓库的 Git 拉取配置，将 %{target} 整合到 %{path} 的当前分支？"
+repo_need_destination:
+  en: "Enter an absolute path to a new or empty folder."
+  zh-CN: "请输入新目录或空目录的绝对路径。"
+repo_need_address:
+  en: "Enter a local path or a Git, SSH, HTTP or HTTPS address."
+  zh-CN: "请输入本地路径，或 Git、SSH、HTTP、HTTPS 地址。"
+repo_unknown_remote:
+  en: "Enter a remote name configured in this repository."
+  zh-CN: "请输入此仓库已配置的远程名称。"
+repo_unknown_branch:
+  en: "Enter an existing local branch name without the refs/heads/ prefix."
+  zh-CN: "请输入现有本地分支名称，省略 refs/heads/ 前缀。"
+repo_unknown_start:
+  en: "Enter HEAD or the full name of a listed reference."
+  zh-CN: "请输入 HEAD 或列表中的完整引用名。"
+repo_detached:
+  en: "Switch to a local branch before pulling or pushing."
+  zh-CN: "请先切换到本地分支，再执行拉取或推送。"
+repo_enumerating:
+  en: "Enumerating objects"
+  zh-CN: "正在枚举对象"
+repo_counting:
+  en: "Counting objects"
+  zh-CN: "正在计数对象"
+repo_compressing:
+  en: "Compressing objects"
+  zh-CN: "正在压缩对象"
+repo_writing:
+  en: "Writing objects"
+  zh-CN: "正在写入对象"
+repo_receiving:
+  en: "Receiving objects"
+  zh-CN: "正在接收对象"
+repo_resolving:
+  en: "Resolving deltas"
+  zh-CN: "正在解析差量"
+repo_updating_files:
+  en: "Updating files"
+  zh-CN: "正在更新文件"
+repo_checkout:
+  en: "Checking out files"
+  zh-CN: "正在检出文件"
+repo_filtering:
+  en: "Filtering content"
+  zh-CN: "正在过滤内容"
+repo_connectivity:
+  en: "Checking connectivity"
+  zh-CN: "正在检查对象连通性"
+repo_sources:
+  en: "Finding sources"
+  zh-CN: "正在查找来源"
+repo_updating_refs:
+  en: "Updating references"
+  zh-CN: "正在更新引用"
+changes_operation:
+  en: "An operation or conflict needs attention. Complete or abort it in Git before committing here."
+  zh-CN: "工作树有进行中的操作或待解决的冲突。请先在 Git 中完成或中止，再来此提交。"
+repo_shared:
+  en: Shared repository
+  zh-CN: 共享仓库
+
+find_repos:
+  en: Open folder workspace
+  zh-CN: 打开文件夹工作区
+scanning:
+  en: Searching subfolders…
+  zh-CN: 正在搜索子文件夹…
+no_repos:
+  en: No Git repositories found. Choose a different folder to search.
+  zh-CN: 这个文件夹及其子文件夹中没有找到 Git 仓库。请选择其他文件夹。
+another_folder:
+  en: Choose another folder
+  zh-CN: 选择其他文件夹
+repo_matches:
+  en: "Repositories found · %{count}"
+  zh-CN: "找到 %{count} 个仓库"
+scan_skipped:
+  en: "Could not read %{count} entries. Some repositories may be missing."
+  zh-CN: "有 %{count} 项无法读取，部分仓库可能未列出。"
+ownership_error:
+  en: Git blocked this repository because it belongs to another user. Check the folder owner.
+  zh-CN: Git 拒绝打开其他用户拥有的仓库。请检查文件夹的所有者。
+open_recovery:
+  en: Git could not read this worktree. Check the folder and your access permissions.
+  zh-CN: Git 无法读取这个工作树。请检查目录和访问权限。
+keyword_hint:
+  en: Search commit messages
+  zh-CN: 搜索提交说明
+author_hint:
+  en: Enter a name or select an author
+  zh-CN: 输入姓名，或选择提交作者
+choose_author:
+  en: Authors in loaded history
+  zh-CN: 已加载提交的作者
+path_hint:
+  en: File or folder relative to the repository
+  zh-CN: 输入仓库内的文件或目录路径
+browse_path:
+  en: Browse files
+  zh-CN: 选择文件
+since_hint:
+  en: Select start date
+  zh-CN: 选择开始日期
+until_hint:
+  en: Select end date
+  zh-CN: 选择结束日期
+invalid_dates:
+  en: The end date must be on or after the start date.
+  zh-CN: 截止日期不能早于起始日期。
+outside_repo:
+  en: Choose a file inside the current repository.
+  zh-CN: 请选择当前仓库内的文件。
+worktree_required:
+  en: Choose a checked-out worktree folder to open this repository.
+  zh-CN: 这个目录没有可打开的工作树。请选择已检出的工作目录。
+no_readable_repos:
+  en: No repositories found in the folders that could be read.
+  zh-CN: 已读取的文件夹中没有找到仓库。
+
+folder_workspace:
+  en: Folder workspace
+  zh-CN: 文件夹工作区
+folder_repos:
+  en: "%{count} repositories"
+  zh-CN: "%{count} 个仓库"
+folder_files:
+  en: "%{count} files"
+  zh-CN: "%{count} 个文件"
+folder_clean:
+  en: Clean
+  zh-CN: 无变更
+folder_unavailable:
+  en: Unavailable
+  zh-CN: 无法读取
+folder_find_commit:
+  en: Search commit messages
+  zh-CN: 搜索提交说明
+folder_find_ref:
+  en: Find branch or tag
+  zh-CN: 查找分支或标签
+folder_all:
+  en: All references
+  zh-CN: 全部引用
+folder_local:
+  en: Local branches
+  zh-CN: 本地分支
+folder_remote:
+  en: Remote branches
+  zh-CN: 远程分支
+folder_tags:
+  en: Tags
+  zh-CN: 标签
+folder_write_error:
+  en: "%{repo} · Updated %{count} files before Git stopped. %{reason}"
+  zh-CN: "%{repo} · 已更新 %{count} 个文件，后续操作停止。%{reason}"
+folder_batch_writing:
+  en: "Updating %{count} worktrees…"
+  zh-CN: "正在更新 %{count} 个工作树…"
+folder_batch_partial:
+  en: "Completed %{completed} of %{total} worktrees."
+  zh-CN: "已完成 %{completed} / %{total} 个工作树。"
+folder_more:
+  en: Load more commits
+  zh-CN: 加载更多提交
+folder_graph:
+  en: Commit graph
+  zh-CN: 提交图
+folder_subject:
+  en: Commit
+  zh-CN: 提交说明
+folder_date:
+  en: Date
+  zh-CN: 日期
+folder_no_history:
+  en: No matching commits
+  zh-CN: 没有匹配的提交
+folder_show_refs:
+  en: Branches and tags
+  zh-CN: 分支与标签
+folder_same_repo:
+  en: Choose two commits from the same repository to compare them.
+  zh-CN: 请选择同一仓库中的两条提交进行比较。
+folder_path:
+  en: Paths
+  zh-CN: 路径
+folder_all_authors:
+  en: All authors
+  zh-CN: 全部作者
+folder_write_pending:
+  en: Wait for the Git operation to finish before switching folders.
+  zh-CN: 当前 Git 操作正在写入，完成后即可切换文件夹。
+folder_other_author:
+  en: Search another author…
+  zh-CN: 查找其他作者…
+
+all_worktrees:
+  en: All repositories
+  zh-CN: 全部仓库
+switch_action_target:
+  en: Choose target worktree
+  zh-CN: 选择操作目标工作树
+resize_changes_height:
+  en: Changes tree height
+  zh-CN: 变更树高度
+
+git_operations:
+  en: "History operations"
+  zh-CN: "历史操作"
+git_commit_actions:
+  en: "Commit actions"
+  zh-CN: "提交操作"
+git_recover:
+  en: "Recover operation"
+  zh-CN: "恢复操作"
+git_merge:
+  en: "Merge"
+  zh-CN: "合并"
+git_rebase:
+  en: "Rebase"
+  zh-CN: "变基"
+git_rebase_interactive:
+  en: "Interactive rebase"
+  zh-CN: "交互式变基"
+git_cherry_pick:
+  en: "Cherry-pick"
+  zh-CN: "拣选（Cherry-pick）"
+git_revert:
+  en: "Revert"
+  zh-CN: "撤销提交（Revert）"
+git_reset:
+  en: "Reset"
+  zh-CN: "重置（Reset）"
+git_mailbox:
+  en: "Apply patches"
+  zh-CN: "应用邮件补丁"
+git_unknown_operation:
+  en: "Unmerged paths"
+  zh-CN: "未合并的路径"
+git_merge_risk:
+  en: "Git will integrate the target into the current branch or detached HEAD. The operation may pause for conflicts."
+  zh-CN: "Git 会把目标合入当前分支或游离 HEAD。发生冲突时会暂停。"
+git_rebase_risk:
+  en: "Git will replay commits from the current worktree onto the target, which can change their commit IDs."
+  zh-CN: "Git 会把当前工作树的提交重放到目标上，提交 ID 可能改变。"
+git_cherry_pick_risk:
+  en: "Git will apply the selected commit to the current worktree and create a commit."
+  zh-CN: "Git 会将所选提交的改动应用到当前工作树，并创建提交。"
+git_revert_risk:
+  en: "Git will create a commit that reverses the selected commit’s changes."
+  zh-CN: "Git 会创建一条新提交，反向应用所选提交的改动。"
+git_reset_soft:
+  en: "Soft"
+  zh-CN: "软重置"
+git_reset_mixed:
+  en: "Mixed"
+  zh-CN: "混合重置"
+git_reset_hard:
+  en: "Hard"
+  zh-CN: "硬重置"
+git_reset_soft_risk:
+  en: "Move the current branch or HEAD. Staged and working files are kept."
+  zh-CN: "移动当前分支或 HEAD，保留索引和工作区内容。"
+git_reset_mixed_risk:
+  en: "Move the current branch or HEAD and reset the index. Working files are kept."
+  zh-CN: "移动当前分支或 HEAD 并重置索引，保留工作区文件。"
+git_reset_hard_risk:
+  en: "Move the current branch or HEAD and replace the index and tracked working files. Uncommitted tracked changes will be lost."
+  zh-CN: "移动当前分支或 HEAD，替换索引和已跟踪的工作区文件。未提交的已跟踪改动将丢失。"
+git_abort_risk:
+  en: "Git will attempt to restore the state before the operation. Conflict-resolution edits may be discarded."
+  zh-CN: "Git 将尝试恢复操作前的状态，解决冲突时做的编辑可能丢失。"
+git_confirm_scope:
+  en: "Repository  %{repo}\nWorktree  %{path}\nStarting point  %{origin}\nTarget  %{target}"
+  zh-CN: "仓库  %{repo}\n工作树  %{path}\n操作前  %{origin}\n目标  %{target}"
+git_no_commit:
+  en: "No commit"
+  zh-CN: "无提交"
+git_target_ref:
+  en: "Target reference or commit"
+  zh-CN: "目标引用或提交"
+git_target_commit:
+  en: "Target commit"
+  zh-CN: "目标提交"
+git_target_required:
+  en: "Enter a target reference or commit."
+  zh-CN: "请输入目标引用或提交。"
+git_mainline:
+  en: "Mainline parent number (merge commits)"
+  zh-CN: "主线父提交编号（用于合并提交）"
+git_invalid_mainline:
+  en: "The mainline parent number must be a positive integer."
+  zh-CN: "主线父提交编号须为正整数。"
+git_preparing:
+  en: "Check operation"
+  zh-CN: "检查操作"
+git_review_operation:
+  en: "Review operation"
+  zh-CN: "核对操作"
+git_rebase_plan:
+  en: "Commits to replay"
+  zh-CN: "待重放的提交"
+git_rebase_empty:
+  en: "There are no commits to replay."
+  zh-CN: "没有待重放的提交。"
+git_rebase_review:
+  en: "Review and start rebase"
+  zh-CN: "核对并开始变基"
+git_rebase_squash_first:
+  en: "Squash and Fixup need an earlier commit that will be kept."
+  zh-CN: "合并或修正须有一条先执行且保留的提交。"
+git_rebase_step_action:
+  en: "Action for %{commit}  %{action}"
+  zh-CN: "%{commit} 的动作  %{action}"
+git_action_pick:
+  en: "Pick"
+  zh-CN: "保留"
+git_action_edit:
+  en: "Edit"
+  zh-CN: "编辑"
+git_action_squash:
+  en: "Squash"
+  zh-CN: "合并"
+git_action_fixup:
+  en: "Fixup"
+  zh-CN: "修正"
+git_action_drop:
+  en: "Drop"
+  zh-CN: "丢弃"
+git_move_up:
+  en: "Move up"
+  zh-CN: "上移"
+git_move_down:
+  en: "Move down"
+  zh-CN: "下移"
+git_continue:
+  en: "Continue"
+  zh-CN: "继续"
+git_abort:
+  en: "Abort"
+  zh-CN: "中止"
+git_abort_operation:
+  en: "Abort %{operation}"
+  zh-CN: "中止%{operation}"
+git_recovery_status:
+  en: "%{operation} in progress · %{count} unresolved paths"
+  zh-CN: "%{operation}进行中 · %{count} 个待解决路径"
+git_resolve_before_continue:
+  en: "Resolve and stage every conflict before continuing."
+  zh-CN: "解决并暂存所有冲突后即可继续。"
+git_resolve_before_start:
+  en: "Finish or abort the current Git operation before starting a new one."
+  zh-CN: "请先完成或中止当前 Git 操作。"
+git_untracked_risk:
+  en: "The operation would overwrite an untracked or ignored path. Move that file before retrying."
+  zh-CN: "该操作会覆盖未跟踪或忽略的路径。请先移走该文件，再重试。"
+git_no_recovery:
+  en: "Git has no operation it can continue or abort here. You can still resolve individual paths."
+  zh-CN: "Git 未识别出可继续或中止的操作。仍可逐个解决冲突路径。"
+git_conflict_files:
+  en: "Conflicted files"
+  zh-CN: "冲突文件"
+git_unresolved_file:
+  en: "Unresolved  %{file}"
+  zh-CN: "待解决  %{file}"
+git_resolved_file:
+  en: "Resolved  %{file}"
+  zh-CN: "已处理  %{file}"
+git_previous_conflict:
+  en: "Previous conflict"
+  zh-CN: "上一处冲突"
+git_next_conflict:
+  en: "Next conflict"
+  zh-CN: "下一处冲突"
+git_reload_file:
+  en: "Reload file"
+  zh-CN: "刷新文件"
+git_stage_base:
+  en: "Base"
+  zh-CN: "基准"
+git_stage_current:
+  en: "Current"
+  zh-CN: "本地"
+git_stage_incoming:
+  en: "Incoming"
+  zh-CN: "对方"
+git_stage_onto:
+  en: "Current (rebase destination)"
+  zh-CN: "当前（变基目标）"
+git_stage_replaying:
+  en: "Incoming (commit being replayed)"
+  zh-CN: "传入（待重放提交）"
+git_result:
+  en: "Merge result"
+  zh-CN: "合并结果"
+git_gitlink:
+  en: "Submodule commit"
+  zh-CN: "子模块提交"
+git_binary:
+  en: "This version has no text preview."
+  zh-CN: "此版本无法以文本预览。"
+git_missing_base:
+  en: "No common version exists for this path."
+  zh-CN: "该路径没有共同的基准版本。"
+git_missing_side:
+  en: "This path does not exist on this side."
+  zh-CN: "该侧不存在此路径。"
+git_choose_deletion:
+  en: "Choose deletion"
+  zh-CN: "选择删除"
+git_take_version:
+  en: "Use this version"
+  zh-CN: "采用此版本"
+git_take_side_named:
+  en: "Use %{side}"
+  zh-CN: "采用%{side}"
+git_edit_result:
+  en: "Edit result"
+  zh-CN: "编辑结果"
+git_edit_conflict_markers:
+  en: "The working file contains conflict markers. Remove them from the result or choose a version."
+  zh-CN: "工作区文件含冲突标记。请在结果中清除标记，或选择一个版本。"
+git_conflict_markers:
+  en: "The result still contains conflict markers."
+  zh-CN: "合并结果仍含冲突标记。"
+git_choose_for_binary:
+  en: "Choose a version or delete the path."
+  zh-CN: "请选择一个版本或删除此路径。"
+git_result_deletion:
+  en: "The selected result deletes this path."
+  zh-CN: "已选择删除此路径。"
+git_result_version:
+  en: "Selected version  %{side}"
+  zh-CN: "所选版本  %{side}"
+git_apply_result:
+  en: "Apply and stage"
+  zh-CN: "应用并暂存"
+git_apply_deletion:
+  en: "Delete and stage"
+  zh-CN: "删除并暂存"
+git_loading:
+  en: "Reading Git state…"
+  zh-CN: "正在读取 Git 状态…"
+git_rebase_progress:
+  en: "Replaying commits"
+  zh-CN: "正在重放提交"
+git_step_progress:
+  en: "Step %{current} of %{total}"
+  zh-CN: "第 %{current} / %{total} 步"
+git_paused:
+  en: "%{action} paused. Review the current operation below."
+  zh-CN: "%{action}已暂停。请查看下面的操作状态。"
+git_state_changed:
+  en: "Git state changed. Reload the file or review the operation again."
+  zh-CN: "Git 状态已变化。请刷新文件或重新核对操作。"
+git_context_commit:
+  en: "Operation commit  %{commit}"
+  zh-CN: "操作提交  %{commit}"
+git_context_object:
+  en: "File object  %{object}"
+  zh-CN: "文件对象  %{object}"
+organize:
+  en: Organize
+  zh-CN: 整理
+organize_files:
+  en: Changed files
+  zh-CN: 变更文件
+organize_saved:
+  en: Saved changes
+  zh-CN: 已保存的改动
+organize_selection_help:
+  en: Select files for a shelf, change list, or patch export.
+  zh-CN: 选择要搁置、归类或导出补丁的文件。
+organize_name:
+  en: Stash, shelf, or change list name
+  zh-CN: Stash、搁置或变更清单名称
+organize_busy:
+  en: Reading or updating repository state…
+  zh-CN: 正在读取或更新仓库状态…
+organize_done:
+  en: Operation completed
+  zh-CN: 操作已完成
+organize_failed:
+  en: Operation failed. Review repository state before retrying.
+  zh-CN: 操作失败。重试前请查看仓库状态。
+organize_all_paths:
+  en: All applicable changes in this worktree
+  zh-CN: 当前工作树中适用的所有改动
+organize_stash:
+  en: Stash all changes
+  zh-CN: 将全部改动存入 Stash
+organize_stash_apply:
+  en: Apply Stash
+  zh-CN: 应用 Stash
+organize_stash_pop:
+  en: Pop Stash
+  zh-CN: 弹出 Stash
+organize_stash_drop:
+  en: Drop Stash
+  zh-CN: 丢弃 Stash
+organize_shelf:
+  en: Shelve selected files
+  zh-CN: 搁置选中文件
+organize_shelf_restore:
+  en: Restore shelf
+  zh-CN: 恢复搁置
+organize_list:
+  en: Save change list
+  zh-CN: 保存变更清单
+organize_list_select:
+  en: Select list files
+  zh-CN: 选择清单文件
+organize_list_remove:
+  en: Remove list
+  zh-CN: 删除清单
+organize_import:
+  en: Import patch
+  zh-CN: 导入补丁
+organize_export:
+  en: Export patch
+  zh-CN: 导出补丁
+organize_tag_name:
+  en: Tag name
+  zh-CN: 标签名称
+organize_tag_create:
+  en: Create tag
+  zh-CN: 创建标签
+organize_tag_delete:
+  en: Delete tag
+  zh-CN: 删除标签
+organize_branch_optional:
+  en: New branch (optional)
+  zh-CN: 新分支（可选）
+organize_worktree_create:
+  en: Create worktree
+  zh-CN: 创建工作树
+organize_worktree_lock:
+  en: Lock worktree
+  zh-CN: 锁定工作树
+organize_worktree_unlock:
+  en: Unlock worktree
+  zh-CN: 解锁工作树
+organize_worktree_remove:
+  en: Remove worktree
+  zh-CN: 删除工作树
+organize_worktree_clean:
+  en: Clean
+  zh-CN: 干净
+organize_worktree_dirty:
+  en: Contains local files or edits
+  zh-CN: 含本地文件或改动
+organize_worktree_missing:
+  en: Unavailable
+  zh-CN: 不可用
+organize_worktree_locked:
+  en: Locked
+  zh-CN: 已锁定
+session_graph_main:
+  en: Move commit graph to main pane
+  zh-CN: 将提交图移到主区
+session_graph_bottom:
+  en: Move commit graph to bottom pane
+  zh-CN: 将提交图移到底部
+session_missing_worktree:
+  en: "Saved location is unavailable: %{path}"
+  zh-CN: "保存的位置不可用：%{path}"
+session_reopen:
+  en: Reopen saved location
+  zh-CN: 重新打开
+session_remove:
+  en: Remove saved location
+  zh-CN: 移除保存的位置
+session_save_failed:
+  en: Could not save the workspace session
+  zh-CN: 无法保存工作区会话
+path_search:
+  en: Find files
+  zh-CN: 查找文件
+path_search_query:
+  en: Search committed paths
+  zh-CN: 搜索已提交的路径
+path_search_loading:
+  en: Searching committed paths…
+  zh-CN: 正在搜索已提交的路径…
+path_search_failed:
+  en: Unable to read the selected repository or file.
+  zh-CN: 无法读取所选仓库或文件。
+path_search_empty:
+  en: No matching files
+  zh-CN: 没有匹配的文件
+path_preview:
+  en: File preview
+  zh-CN: 文件预览
+path_preview_loading:
+  en: Loading file preview…
+  zh-CN: 正在加载文件预览…
+path_preview_empty:
+  en: Empty file
+  zh-CN: 文件为空
+path_preview_binary:
+  en: Binary file
+  zh-CN: 二进制文件
+path_preview_large:
+  en: File is too large to preview
+  zh-CN: 文件过大，无法预览
+path_preview_commit:
+  en: Open commit
+  zh-CN: 打开提交
+files_page:
+  en: Files
+  zh-CN: 文件
+menu_copy_path:
+  en: Copy Path
+  zh-CN: 复制路径
+menu_copy_commit:
+  en: Copy Commit ID
+  zh-CN: 复制提交 ID
+menu_copy_ref:
+  en: Copy Reference
+  zh-CN: 复制引用名称
+menu_copy_text:
+  en: Copy Text
+  zh-CN: 复制文本
+menu_open_files:
+  en: Open in Files
+  zh-CN: 在文件页打开
+menu_stale:
+  en: The target has changed. Refresh and try again.
+  zh-CN: 目标已变化，请刷新后重试。
+files_apply_replace:
+  en: "Apply Replacements"
+  zh-CN: "应用替换"
+files_busy:
+  en: "File operation in progress"
+  zh-CN: "正在处理文件"
+files_clipboard_failed:
+  en: "This path cannot be copied as text."
+  zh-CN: "此路径无法作为文本复制。"
+files_copy:
+  en: "Copy"
+  zh-CN: "复制"
+files_copy_path:
+  en: "Copy Path"
+  zh-CN: "复制路径"
+files_cut:
+  en: "Cut"
+  zh-CN: "剪切"
+files_destination:
+  en: "Destination"
+  zh-CN: "目标路径"
+files_discard:
+  en: "Discard"
+  zh-CN: "放弃修改"
+files_done:
+  en: "Completed"
+  zh-CN: "已完成"
+files_duplicate:
+  en: "Copy File or Folder"
+  zh-CN: "复制文件或文件夹"
+files_editor:
+  en: "File editor"
+  zh-CN: "文件编辑器"
+files_external:
+  en: "Open this file with a system application."
+  zh-CN: "可使用系统应用打开此文件。"
+files_failed:
+  en: "File operation failed"
+  zh-CN: "文件操作失败"
+files_find_content:
+  en: "Search File Contents"
+  zh-CN: "搜索文件内容"
+files_folder:
+  en: "Folder"
+  zh-CN: "文件夹"
+files_ignore_ignored:
+  en: "Ignored"
+  zh-CN: "已忽略"
+files_ignore_included:
+  en: "Included"
+  zh-CN: "已包含"
+files_ignore_target:
+  en: "Relative path to test"
+  zh-CN: "要测试的相对路径"
+files_ignore_test:
+  en: "Test Ignore Rules"
+  zh-CN: "测试忽略规则"
+files_ignore_tracked:
+  en: "Tracked by Git"
+  zh-CN: "已由 Git 跟踪"
+files_ignore_unmatched:
+  en: "No matching rule"
+  zh-CN: "未命中规则"
+files_image_invalid:
+  en: "This image could not be decoded."
+  zh-CN: "无法解码这张图片。"
+files_image_large:
+  en: "This image is too large to preview."
+  zh-CN: "图片过大，无法在应用内预览。"
+files_image_preview:
+  en: "Image preview"
+  zh-CN: "图片预览"
+files_zoom_in:
+  en: "Zoom In"
+  zh-CN: "放大"
+files_zoom_out:
+  en: "Zoom Out"
+  zh-CN: "缩小"
+files_zoom_fit:
+  en: "Fit Image"
+  zh-CN: "适应窗口"
+files_in_file:
+  en: "Find in File"
+  zh-CN: "在文件中查找"
+files_include_ignored:
+  en: "Include ignored items"
+  zh-CN: "包含忽略项"
+files_invalid_name:
+  en: "Enter a valid name or path."
+  zh-CN: "请输入有效的名称或路径。"
+files_large_excerpt:
+  en: "Showing only the beginning of this file."
+  zh-CN: "文件过大或单行过长，仅显示开头。"
+files_large_preview:
+  en: "This file is too large to preview."
+  zh-CN: "文件过大，无法在应用内预览。"
+files_large_match:
+  en: "Read-only match"
+  zh-CN: "只读匹配"
+files_large_replace_unavailable:
+  en: "Large-file matches are read-only and excluded from replacement."
+  zh-CN: "批量替换会跳过大文件中的只读匹配。"
+files_search_limit:
+  en: "Showing the first 10,000 matches. Narrow the search for more specific results."
+  zh-CN: "已显示前 10,000 条匹配。缩小搜索范围可获得更精确的结果。"
+files_modified:
+  en: "Unsaved"
+  zh-CN: "未保存"
+files_move:
+  en: "Move"
+  zh-CN: "移动"
+files_name:
+  en: "Name"
+  zh-CN: "名称"
+files_new_file:
+  en: "New File"
+  zh-CN: "新建文件"
+files_new_folder:
+  en: "New Folder"
+  zh-CN: "新建文件夹"
+files_open:
+  en: "Open"
+  zh-CN: "打开"
+files_open_system:
+  en: "Open with System App"
+  zh-CN: "用系统应用打开"
+files_paste:
+  en: "Paste"
+  zh-CN: "粘贴"
+files_preview_replace:
+  en: "Preview Replacements"
+  zh-CN: "预览替换"
+files_quick_open:
+  en: "Quick Open"
+  zh-CN: "快速打开"
+files_rename:
+  en: "Rename"
+  zh-CN: "重命名"
+files_replace:
+  en: "Replace"
+  zh-CN: "替换"
+files_replacement:
+  en: "Replacement text"
+  zh-CN: "替换文本"
+files_reveal:
+  en: "Show in File Manager"
+  zh-CN: "在文件管理器中定位"
+files_save:
+  en: "Save"
+  zh-CN: "保存"
+files_saved:
+  en: "File saved"
+  zh-CN: "已保存文件"
+files_select:
+  en: "Select a file to view or edit."
+  zh-CN: "选择文件后即可查看或编辑。"
+files_selected:
+  en: "Selected"
+  zh-CN: "已选中"
+files_skip_dirty:
+  en: "Skipped because this file has unsaved edits."
+  zh-CN: "文件有未保存的修改，已跳过。"
+files_stale:
+  en: "The file or folder has changed. Refresh and try again."
+  zh-CN: "文件或目录已变化，请刷新后重试。"
+files_stop:
+  en: "Stop"
+  zh-CN: "停止"
+files_stopped:
+  en: "Stopped"
+  zh-CN: "已停止"
+files_trash:
+  en: "Move to Trash"
+  zh-CN: "移到回收站"
+files_tree:
+  en: "Directory tree"
+  zh-CN: "目录树"
+files_undo:
+  en: "Undo"
+  zh-CN: "撤销"
+files_unsaved:
+  en: "Save unsaved changes?"
+  zh-CN: "是否保存未保存的修改？"
+files_unsupported:
+  en: "This item cannot be opened in the editor."
+  zh-CN: "此条目无法在编辑器中打开。"
+git_continue_risk:
+  en: Continue this Git operation from its current state.
+  zh-CN: 将从当前状态继续此 Git 操作。
+files_close:
+  en: "Close"
+  zh-CN: "关闭"
+files_command_changed:
+  en: "The command or directory changed. Review it before confirming again."
+  zh-CN: "命令或目录已变更，请重新核对后确认。"
+files_command_execute:
+  en: "Run"
+  zh-CN: "执行"
+files_command_exit:
+  en: "Exit status"
+  zh-CN: "退出状态"
+files_command_permission:
+  en: "The command runs as the current system user in the working directory below."
+  zh-CN: "命令在下方工作目录中以当前系统用户权限执行。"
+files_command_stderr:
+  en: "Standard error"
+  zh-CN: "标准错误"
+files_command_stdout:
+  en: "Standard output"
+  zh-CN: "标准输出"
+files_command_truncated:
+  en: "Output was truncated. Showing the latest output."
+  zh-CN: "输出已截断，仅显示末尾。"
+files_command_view:
+  en: "View Command"
+  zh-CN: "查看命令"
+files_md_bold:
+  en: "Bold"
+  zh-CN: "粗体"
+files_md_broken:
+  en: "Broken local links"
+  zh-CN: "失效的本地链接"
+files_md_code:
+  en: "Inline Code"
+  zh-CN: "行内代码"
+files_md_command:
+  en: "Insert Runnable Code Block"
+  zh-CN: "插入可运行代码块"
+files_md_edit:
+  en: "Edit"
+  zh-CN: "编辑"
+files_md_format_tools:
+  en: "Markdown formatting"
+  zh-CN: "Markdown 格式工具"
+files_md_heading:
+  en: "Heading"
+  zh-CN: "标题"
+files_md_italic:
+  en: "Italic"
+  zh-CN: "斜体"
+files_md_link:
+  en: "Link"
+  zh-CN: "链接"
+files_md_list:
+  en: "List"
+  zh-CN: "列表"
+files_md_outline:
+  en: "Heading outline"
+  zh-CN: "标题大纲"
+files_md_preview:
+  en: "Preview"
+  zh-CN: "预览"
+files_md_selection:
+  en: "Selection Formatting"
+  zh-CN: "选区格式"
+files_md_split:
+  en: "Split view"
+  zh-CN: "并排"
+files_md_strike:
+  en: "Strikethrough"
+  zh-CN: "删除线"

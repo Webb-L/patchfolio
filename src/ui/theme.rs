@@ -1,0 +1,325 @@
+use gpui_kit::{
+    App, Hsla, Window,
+    component::{Theme, ThemeMode},
+    rgb,
+};
+
+use crate::storage::{Appearance, ThemePalette};
+
+pub(super) const OPTIONS: [(&str, ThemePalette); 8] = [
+    ("theme_classic", ThemePalette::Classic),
+    ("theme_celadon", ThemePalette::Celadon),
+    ("theme_dusk", ThemePalette::Dusk),
+    ("theme_sand", ThemePalette::Sand),
+    ("theme_mist_blue", ThemePalette::MistBlue),
+    ("theme_moss", ThemePalette::Moss),
+    ("theme_rose", ThemePalette::Rose),
+    ("theme_ink", ThemePalette::Ink),
+];
+
+pub(super) fn swatch(palette: ThemePalette, dark: bool) -> Hsla {
+    rgb(Palette::for_theme(palette).primary[usize::from(dark)]).into()
+}
+
+pub(super) fn apply(
+    appearance: Appearance,
+    palette: ThemePalette,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let mode = match appearance {
+        Appearance::System => window.appearance().into(),
+        Appearance::Light => ThemeMode::Light,
+        Appearance::Dark => ThemeMode::Dark,
+    };
+    Theme::change(mode, Some(window), cx);
+    let colors = Palette::for_theme(palette);
+    let index = usize::from(mode.is_dark());
+    let color = |pair: [u32; 2]| -> Hsla { rgb(pair[index]).into() };
+    Theme::update(cx, |theme| {
+        let c = &mut theme.colors;
+        c.background = color(colors.background);
+        c.sidebar = color(colors.sidebar);
+        c.muted = color(colors.toolbar);
+        c.foreground = color(colors.foreground);
+        c.muted_foreground = color(colors.muted_foreground);
+        c.border = color(colors.border);
+        c.input = color(colors.input);
+
+        c.button_primary = color(colors.primary);
+        c.button_primary_foreground = color(colors.primary_foreground);
+        c.button_primary_hover = color(colors.primary_hover);
+        c.button_primary_active = color(colors.primary_active);
+        c.primary = c.button_primary;
+        c.primary_foreground = c.button_primary_foreground;
+        c.primary_hover = c.button_primary_hover;
+        c.primary_active = c.button_primary_active;
+
+        c.accent = color(colors.hover);
+        c.accent_foreground = c.foreground;
+        c.button = c.background;
+        c.button_foreground = c.foreground;
+        c.button_hover = c.accent;
+        c.button_active = color(colors.selected);
+        c.button_secondary = c.muted;
+        c.button_secondary_foreground = c.foreground;
+        c.button_secondary_hover = c.accent;
+        c.button_secondary_active = c.button_active;
+        c.secondary = c.button_secondary;
+        c.secondary_foreground = c.foreground;
+        c.secondary_hover = c.accent;
+        c.secondary_active = c.button_active;
+
+        c.ring = color(colors.focus);
+        c.caret = c.foreground;
+        c.selection = c.button_active;
+        c.link = c.primary;
+        c.link_hover = c.ring;
+        c.link_active = c.primary_active;
+        c.scrollbar_thumb = c.input;
+        c.scrollbar_thumb_hover = c.muted_foreground;
+
+        c.sidebar_accent = c.button_active;
+        c.sidebar_accent_foreground = color(colors.selected_foreground);
+        c.sidebar_foreground = c.foreground;
+        c.sidebar_border = c.border;
+        c.sidebar_primary = c.primary;
+        c.sidebar_primary_foreground = c.primary_foreground;
+        c.popover = c.background;
+        c.popover_foreground = c.foreground;
+        c.title_bar = c.muted;
+        c.title_bar_border = c.border;
+
+        c.list = c.background;
+        c.list_even = c.background;
+        c.list_head = c.muted;
+        c.list_hover = c.accent;
+        c.list_active = c.sidebar_accent;
+        c.list_active_border = c.ring;
+        c.table = c.list;
+        c.table_even = c.list_even;
+        c.table_hover = c.list_hover;
+        c.table_active = c.list_active;
+        c.table_active_border = c.list_active_border;
+        c.table_head = c.muted;
+        c.table_head_foreground = c.muted_foreground;
+        c.table_foot = c.muted;
+        c.table_foot_foreground = c.muted_foreground;
+        c.table_row_border = c.border;
+        c.tab = c.muted;
+        c.tab_foreground = c.muted_foreground;
+        c.tab_active = c.sidebar_accent;
+        c.tab_active_foreground = c.sidebar_accent_foreground;
+        c.tab_bar = c.muted;
+        c.tab_bar_segmented = c.sidebar;
+        c.danger_foreground = color([0x8e2b39, 0xffb2bc]);
+    });
+}
+
+struct Palette {
+    background: [u32; 2],
+    sidebar: [u32; 2],
+    toolbar: [u32; 2],
+    foreground: [u32; 2],
+    muted_foreground: [u32; 2],
+    border: [u32; 2],
+    input: [u32; 2],
+    primary: [u32; 2],
+    primary_foreground: [u32; 2],
+    primary_hover: [u32; 2],
+    primary_active: [u32; 2],
+    hover: [u32; 2],
+    selected: [u32; 2],
+    selected_foreground: [u32; 2],
+    // GPUI Kit draws the outer focus ring at half opacity.
+    focus: [u32; 2],
+}
+
+impl Palette {
+    fn for_theme(theme: ThemePalette) -> Self {
+        match theme {
+            ThemePalette::Classic => Self {
+                background: [0xffffff, 0x141a22],
+                sidebar: [0xeef2f6, 0x1b2430],
+                toolbar: [0xf7f9fc, 0x202a36],
+                foreground: [0x172130, 0xe8eef6],
+                muted_foreground: [0x46586d, 0xadbbcd],
+                border: [0xcdd6e2, 0x3d4c5e],
+                input: [0x77889b, 0x70839b],
+                primary: [0x245ac7, 0x8fb4ff],
+                primary_foreground: [0xffffff, 0x0f1e35],
+                primary_hover: [0x204fab, 0xa7c5ff],
+                primary_active: [0x193f91, 0xbed3ff],
+                hover: [0xe7eef8, 0x263445],
+                selected: [0xdae7ff, 0x263e63],
+                selected_foreground: [0x193f91, 0xd8e7ff],
+                focus: [0x0a1c41, 0xc2daff],
+            },
+            ThemePalette::Celadon => Self {
+                background: [0xfbfdfd, 0x132022],
+                sidebar: [0xebf3f3, 0x1a2b2d],
+                toolbar: [0xf3f8f8, 0x203537],
+                foreground: [0x172a2b, 0xe6f3f3],
+                muted_foreground: [0x426165, 0xb0c7c7],
+                border: [0xdbdfe0, 0x313e3f],
+                input: [0x6a8283, 0x789292],
+                primary: [0x006b70, 0x79dbd8],
+                primary_foreground: [0xffffff, 0x10282a],
+                primary_hover: [0x005a5d, 0x93e4e1],
+                primary_active: [0x00484c, 0xb1efec],
+                hover: [0xe6f7f6, 0x1b3639],
+                selected: [0xd7f3f1, 0x21464a],
+                selected_foreground: [0x07474a, 0xd3f7f4],
+                focus: [0x002426, 0xa0eae6],
+            },
+            ThemePalette::Dusk => Self {
+                background: [0xfcfbff, 0x1c1826],
+                sidebar: [0xf0edf7, 0x282239],
+                toolbar: [0xf7f4fc, 0x302842],
+                foreground: [0x231d31, 0xeee8f7],
+                muted_foreground: [0x5f5472, 0xc1b4d4],
+                border: [0xdedce2, 0x393543],
+                input: [0x7c728a, 0x8c7da0],
+                primary: [0x6547ad, 0xbda7ff],
+                primary_foreground: [0xffffff, 0x241739],
+                primary_hover: [0x573a98, 0xcdbbff],
+                primary_active: [0x49327e, 0xdeceff],
+                hover: [0xf3eefe, 0x2d2342],
+                selected: [0xede5fd, 0x3a2b57],
+                selected_foreground: [0x49327e, 0xe8dbff],
+                focus: [0x211838, 0xd4c3ff],
+            },
+            ThemePalette::Sand => Self {
+                background: [0xfffcf7, 0x211b17],
+                sidebar: [0xf5eee3, 0x2d251e],
+                toolbar: [0xfbf5ec, 0x352c24],
+                foreground: [0x30251d, 0xf4ebdd],
+                muted_foreground: [0x66564a, 0xd2bda9],
+                border: [0xe2ded8, 0x3f3833],
+                input: [0x827465, 0x9a8271],
+                primary: [0x7f5027, 0xe7b27f],
+                primary_foreground: [0xffffff, 0x301f13],
+                primary_hover: [0x6c411f, 0xf3c094],
+                primary_active: [0x583719, 0xffd2aa],
+                hover: [0xf7ede2, 0x392a20],
+                selected: [0xf1e2d2, 0x4a3527],
+                selected_foreground: [0x583719, 0xffe0bd],
+                focus: [0x27170c, 0xf5cba5],
+            },
+            ThemePalette::MistBlue => Self {
+                background: [0xf8fbfe, 0x151d2a],
+                sidebar: [0xe7eff7, 0x1d2b3c],
+                toolbar: [0xf0f5fa, 0x223247],
+                foreground: [0x192a3b, 0xe9f2fc],
+                muted_foreground: [0x415b73, 0xafbcd0],
+                border: [0xd9dee3, 0x333b47],
+                input: [0x6f879d, 0x7e93ae],
+                primary: [0x2d5d87, 0x94c9f3],
+                primary_foreground: [0xffffff, 0x142635],
+                primary_hover: [0x254e73, 0xa9d8f8],
+                primary_active: [0x1f4060, 0xc1e2fb],
+                hover: [0xe7f1fb, 0x1c3045],
+                selected: [0xdaeaf8, 0x213d58],
+                selected_foreground: [0x204767, 0xd8ebfd],
+                focus: [0x0e1d29, 0xaedbff],
+            },
+            ThemePalette::Moss => Self {
+                background: [0xf9fbf5, 0x181e15],
+                sidebar: [0xedf2e1, 0x222a1e],
+                toolbar: [0xf3f6ea, 0x293224],
+                foreground: [0x252e1f, 0xeaf2e0],
+                muted_foreground: [0x506040, 0xbbc7af],
+                border: [0xdbded7, 0x353c31],
+                input: [0x77886b, 0x889b7a],
+                primary: [0x466027, 0xbddc91],
+                primary_foreground: [0xffffff, 0x202d14],
+                primary_hover: [0x3c5221, 0xcbe6a4],
+                primary_active: [0x32451c, 0xddf1be],
+                hover: [0xecf3de, 0x293521],
+                selected: [0xe2edcd, 0x35462a],
+                selected_foreground: [0x34491f, 0xe3f2cd],
+                focus: [0x161e0c, 0xcbe8a4],
+            },
+            ThemePalette::Rose => Self {
+                background: [0xfffafb, 0x231820],
+                sidebar: [0xf6e9ee, 0x30212b],
+                toolbar: [0xfcf1f5, 0x382633],
+                foreground: [0x34222b, 0xf7eaf0],
+                muted_foreground: [0x694f5c, 0xd2b8c6],
+                border: [0xe3dcde, 0x41353d],
+                input: [0x9e788a, 0xa28396],
+                primary: [0x903254, 0xf1a5c5],
+                primary_foreground: [0xffffff, 0x3a1b2c],
+                primary_hover: [0x7a2a48, 0xf7b6d0],
+                primary_active: [0x67253d, 0xffd1e4],
+                hover: [0xf8eaef, 0x3e2534],
+                selected: [0xf3dee7, 0x522f42],
+                selected_foreground: [0x6b2344, 0xfbd4e6],
+                focus: [0x30121e, 0xffc3de],
+            },
+            ThemePalette::Ink => Self {
+                background: [0xfafafa, 0x181818],
+                sidebar: [0xededed, 0x222222],
+                toolbar: [0xf4f4f4, 0x292929],
+                foreground: [0x222222, 0xefefef],
+                muted_foreground: [0x535353, 0xc2c2c2],
+                border: [0xdcdcdc, 0x363636],
+                input: [0x777777, 0x8d8d8d],
+                primary: [0x393939, 0xdbdbdb],
+                primary_foreground: [0xffffff, 0x191919],
+                primary_hover: [0x2f2f2f, 0xe7e7e7],
+                primary_active: [0x232323, 0xf3f3f3],
+                hover: [0xededed, 0x2a2a2a],
+                selected: [0xe4e4e4, 0x373737],
+                selected_foreground: [0x242424, 0xe9e9e9],
+                focus: [0x1b1b1b, 0xe1e1e1],
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OPTIONS, Palette};
+
+    fn channels(color: u32) -> [f64; 3] {
+        [16, 8, 0].map(|shift| f64::from((color >> shift) & 0xff) / 255.0)
+    }
+
+    fn luminance(rgb: [f64; 3]) -> f64 {
+        rgb.into_iter()
+            .zip([0.2126, 0.7152, 0.0722])
+            .map(|(channel, weight)| {
+                let linear = if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                };
+                linear * weight
+            })
+            .sum()
+    }
+
+    #[test]
+    fn composited_focus_ring_has_contrast_on_each_palette_surface() {
+        for (name, palette) in OPTIONS {
+            let colors = Palette::for_theme(palette);
+            for mode in 0..2 {
+                let ring = channels(colors.focus[mode]);
+                for surface in [
+                    colors.background,
+                    colors.sidebar,
+                    colors.toolbar,
+                    colors.hover,
+                    colors.selected,
+                ] {
+                    let rgb = channels(surface[mode]);
+                    let background = luminance(rgb);
+                    let blended = luminance(std::array::from_fn(|i| (ring[i] + rgb[i]) * 0.5));
+                    let ratio = (background.max(blended) + 0.05) / (background.min(blended) + 0.05);
+                    assert!(ratio >= 3.0, "{name}, mode {mode}: {ratio:.2}:1");
+                }
+            }
+        }
+    }
+}

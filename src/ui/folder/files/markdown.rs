@@ -1,0 +1,1300 @@
+use super::*;
+use crate::{
+    document_command::{self, Kind, Outcome, Output},
+    files::FileIdentity,
+};
+use gpui_kit::{
+    base::text::{
+        MarkdownExtensions, MarkdownNode, MarkdownParseContext, TextView,
+        editor_host::{BlockNode, Paragraph, parse_markdown},
+        markdown_ast as ast,
+    },
+    component::{
+        menu::{DropdownMenu, PopupMenuItem},
+        scroll::{ScrollableElement, ScrollbarAxis},
+    },
+};
+use std::ops::Range;
+
+#[path = "markdown_editing.rs"]
+mod editing;
+
+const RUN_BLOCK: &str = "patchfolio-run-block";
+const MAX_MARKDOWN_IMAGES: usize = 128;
+const MAX_MARKDOWN_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+const MARKDOWN_IMAGE_EDGE: u32 = 1024;
+
+type PreviewImages = BTreeMap<PathBuf, Option<Arc<RenderImage>>>;
+
+#[derive(Clone, PartialEq, Eq)]
+struct RunBlock {
+    kind: Kind,
+    command: String,
+}
+
+struct Heading {
+    label: String,
+    slug: String,
+    offset: usize,
+}
+
+#[derive(Default)]
+struct Metadata {
+    headings: Vec<Heading>,
+    broken: Vec<String>,
+    image_paths: Vec<PathBuf>,
+    commands: BTreeMap<usize, RunBlock>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Edit,
+    Preview,
+    Split,
+}
+
+impl Mode {
+    fn visible(self, w: &Window) -> Self {
+        if self == Self::Split && w.viewport_size().width < px(1060.) {
+            Self::Preview
+        } else {
+            self
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct MarkdownPage {
+    revision: u64,
+    mode: Mode,
+    source: Option<(u64, SharedString)>,
+    metadata_request: Option<Arc<AtomicBool>>,
+    metadata: Option<Metadata>,
+    image_request: Option<Arc<AtomicBool>>,
+    images: Arc<PreviewImages>,
+    command: Option<Arc<AtomicBool>>,
+    running: Arc<AtomicBool>,
+    valid: Option<Arc<AtomicBool>>,
+}
+
+impl MarkdownPage {
+    pub(super) fn edited(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        cancel(&mut self.metadata_request);
+        cancel(&mut self.image_request);
+        self.metadata = None;
+    }
+    pub(super) fn reset(&mut self, cx: &mut App) {
+        self.invalidate(cx);
+        self.mode = Mode::Edit;
+    }
+    pub(super) fn preview_only(&self, w: &Window) -> bool {
+        self.mode.visible(w) == Mode::Preview
+    }
+    pub(super) fn invalidate(&mut self, cx: &mut App) {
+        self.edited();
+        self.source = None;
+        self.refresh_images(cx);
+        self.cancel_command();
+    }
+    pub(super) fn refresh_images(&mut self, cx: &mut App) {
+        cancel(&mut self.image_request);
+        self.replace_images(BTreeMap::new(), cx);
+    }
+    fn replace_images(&mut self, new: PreviewImages, cx: &mut App) {
+        let obsolete = self
+            .images
+            .iter()
+            .filter_map(|(path, image)| {
+                let image = image.as_ref()?;
+                let still_used = new
+                    .get(path)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|new| Arc::ptr_eq(new, image));
+                (!still_used).then(|| image.clone())
+            })
+            .collect::<Vec<_>>();
+        self.images = Arc::new(new);
+        if !obsolete.is_empty() {
+            cx.defer(move |cx| {
+                for image in obsolete {
+                    cx.drop_image(image, None);
+                }
+            });
+        }
+    }
+    fn cancel_command(&mut self) {
+        cancel(&mut self.command);
+        if let Some(valid) = self.valid.take() {
+            valid.store(false, Ordering::Release);
+        }
+    }
+    pub(super) fn running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+}
+impl Drop for MarkdownPage {
+    fn drop(&mut self) {
+        cancel(&mut self.metadata_request);
+        cancel(&mut self.image_request);
+        self.cancel_command();
+    }
+}
+
+pub(super) fn markdown_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+fn parse_command(node: &ast::Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+    let ast::Node::Code(code) = node else {
+        return None;
+    };
+    if code
+        .meta
+        .as_ref()
+        .is_some_and(|meta| !meta.trim().is_empty())
+    {
+        return None;
+    }
+    let kind = Kind::from_marker(code.lang.as_deref()?)?;
+    if code.value.trim().is_empty() {
+        return None;
+    }
+    Some(
+        MarkdownNode::new(
+            RUN_BLOCK,
+            RunBlock {
+                kind,
+                command: code.value.clone(),
+            },
+        )
+        .text(code.value.clone())
+        .markdown(cx.node_source(node)?.to_owned()),
+    )
+}
+
+fn blocks(source: &str) -> Vec<BlockNode> {
+    parse_markdown(
+        source,
+        Arc::new(MarkdownExtensions::default().block_parser(parse_command)),
+    )
+    .unwrap_or_default()
+}
+
+fn visit(nodes: &[BlockNode], apply: &mut impl FnMut(&BlockNode)) {
+    for node in nodes {
+        apply(node);
+        match node {
+            BlockNode::Root { children, .. }
+            | BlockNode::Blockquote { children, .. }
+            | BlockNode::List { children, .. }
+            | BlockNode::ListItem { children, .. }
+            | BlockNode::Surface { children, .. } => visit(children, apply),
+            _ => {}
+        }
+    }
+}
+
+fn paragraph_resources(
+    paragraph: &Paragraph,
+    urls: &mut BTreeSet<String>,
+    images: &mut Vec<PathBuf>,
+    seen_images: &mut BTreeSet<PathBuf>,
+    parent: &Path,
+) {
+    for inline in paragraph.children() {
+        for (_, mark) in inline.mark_runs() {
+            if let Some(link) = &mark.link {
+                urls.insert(link.url.to_string());
+            }
+        }
+        if images.len() < MAX_MARKDOWN_IMAGES
+            && let Some(image) = inline.as_image()
+            && let Some(path) = local_link(parent, image.url.as_ref())
+            && seen_images.insert(path.clone())
+        {
+            images.push(path);
+        }
+    }
+}
+
+fn slug(title: &str) -> String {
+    title
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|ch| match ch {
+            ' ' | '\t' => Some('-'),
+            '_' | '-' => Some(ch),
+            value if value.is_alphanumeric() => Some(value),
+            _ => None,
+        })
+        .collect()
+}
+
+fn decode(input: &str) -> Option<String> {
+    let mut result = Vec::new();
+    let mut source = input.bytes();
+    while let Some(byte) = source.next() {
+        if byte == b'%' {
+            let high = (source.next()? as char).to_digit(16)? as u8;
+            let low = (source.next()? as char).to_digit(16)? as u8;
+            result.push(high << 4 | low);
+        } else {
+            result.push(byte);
+        }
+    }
+    String::from_utf8(result).ok()
+}
+
+fn external(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn local_link(parent: &Path, url: &str) -> Option<PathBuf> {
+    let path = decode(url.split(['?', '#']).next()?)?;
+    if path.is_empty() || path.starts_with('/') || path.contains(['\\', ':', '\0']) {
+        return None;
+    }
+    let mut parts = parent.to_owned();
+    for part in Path::new(&path).components() {
+        match part {
+            std::path::Component::Normal(segment) => parts.push(segment),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if parts.pop() => {}
+            _ => return None,
+        }
+    }
+    Some(parts)
+}
+
+fn metadata(source: &str, scope: &FileScope, path: &Path, canceled: &AtomicBool) -> Metadata {
+    let mut result = Metadata::default();
+    let mut links = BTreeSet::new();
+    let mut seen_images = BTreeSet::new();
+    let mut anchors = BTreeMap::<String, usize>::new();
+    let parent = path.parent().unwrap_or(Path::new(""));
+    visit(&blocks(source), &mut |node| {
+        let mut resources = |paragraph: &Paragraph| {
+            paragraph_resources(
+                paragraph,
+                &mut links,
+                &mut result.image_paths,
+                &mut seen_images,
+                parent,
+            );
+        };
+        match node {
+            BlockNode::Heading {
+                children,
+                span: Some(span),
+                ..
+            } => {
+                let label = children
+                    .children()
+                    .iter()
+                    .map(|text| text.text())
+                    .collect::<String>();
+                let base = slug(&label);
+                let occurrence = anchors.entry(base.clone()).or_default();
+                let slug = if *occurrence == 0 {
+                    base
+                } else {
+                    format!("{base}-{occurrence}")
+                };
+                *occurrence += 1;
+                result.headings.push(Heading {
+                    label,
+                    slug,
+                    offset: span.start,
+                });
+                resources(children);
+            }
+            BlockNode::Paragraph(paragraph) => resources(paragraph),
+            BlockNode::Table(table) => {
+                for row in table.rows() {
+                    for paragraph in row {
+                        resources(paragraph);
+                    }
+                }
+            }
+            BlockNode::Definition { url, .. } => {
+                links.insert(url.to_string());
+            }
+            BlockNode::Custom { node, .. } => {
+                if let Some(run) = node.data::<RunBlock>()
+                    && let Some(range) = node.source_range()
+                {
+                    result.commands.insert(range.start, run.clone());
+                }
+            }
+            _ => {}
+        }
+    });
+    result.broken = links
+        .into_iter()
+        .take_while(|_| !canceled.load(Ordering::Acquire))
+        .filter(|link| {
+            if external(link) {
+                return false;
+            }
+            if let Some(anchor) = link.strip_prefix('#') {
+                return !anchor.is_empty()
+                    && decode(anchor).is_none_or(|anchor| {
+                        !result.headings.iter().any(|heading| heading.slug == anchor)
+                    });
+            }
+            local_link(parent, link).is_none_or(|relative| scope.resolve(&relative).is_err())
+        })
+        .collect();
+    result
+}
+
+fn load_preview_images(
+    scope: &FileScope,
+    paths: Vec<PathBuf>,
+    previous: &PreviewImages,
+    canceled: &AtomicBool,
+) -> Option<PreviewImages> {
+    let mut images = BTreeMap::new();
+    let mut remaining = MAX_MARKDOWN_IMAGE_BYTES;
+    // Keep decoded memory bounded even for documents with many embedded previews.
+    for path in paths {
+        if canceled.load(Ordering::Acquire) {
+            return None;
+        }
+        let image = previous.get(&path).cloned().unwrap_or_else(|| {
+            scope
+                .raster_image(&path)
+                .ok()
+                .flatten()
+                .map(|rgba| raster_render_image(rgba, MARKDOWN_IMAGE_EDGE))
+        });
+        if let Some(bytes) = image.as_ref().and_then(|image| image.as_bytes(0)) {
+            let Some(left) = remaining.checked_sub(bytes.len()) else {
+                break;
+            };
+            remaining = left;
+        }
+        images.insert(path, image);
+        if remaining == 0 {
+            break;
+        }
+    }
+    Some(images)
+}
+
+impl FolderView {
+    pub(super) fn ensure_markdown(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.files.markdown;
+        let Some((doc, fields)) = self
+            .files
+            .document
+            .as_ref()
+            .zip(self.files.fields.as_ref())
+            .filter(|(doc, _)| markdown_path(&doc.path) && doc.original().is_some())
+        else {
+            return;
+        };
+        let scope = self
+            .files
+            .scope
+            .clone()
+            .filter(|_| doc.generation == self.files.generation);
+        if state.metadata_request.is_some() {
+            if let Some(scope) = scope {
+                self.ensure_markdown_images(scope, cx);
+            }
+            return;
+        }
+        let request = Arc::new(AtomicBool::new(false));
+        state.metadata_request = Some(request.clone());
+        let source = fields.editor.read(cx).value();
+        let path = doc.path.clone();
+        let generation = self.files.generation;
+        let revision = state.revision;
+        let pending = request.clone();
+        let executor = cx.background_executor();
+        let delay = state
+            .source
+            .is_some()
+            .then(|| executor.timer(Duration::from_millis(120)));
+        let task = executor.spawn(async move {
+            if let Some(delay) = delay {
+                delay.await;
+            }
+            (!pending.load(Ordering::Acquire)).then(|| {
+                let data = scope.map(|scope| metadata(&source, &scope, &path, &pending));
+                (source, data)
+            })
+        });
+        cx.spawn(async move |view, cx| {
+            let Some((source, data)) = task.await else {
+                return;
+            };
+            let _ = view.update(cx, |this, cx| {
+                if this.files.generation == generation && !request.load(Ordering::Acquire) {
+                    this.files.markdown.source = Some((revision, source));
+                    this.files.markdown.metadata = data;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn ensure_markdown_images(&mut self, scope: FileScope, cx: &mut Context<Self>) {
+        let state = &mut self.files.markdown;
+        if state.mode == Mode::Edit || state.image_request.is_some() {
+            return;
+        }
+        let Some(metadata) = &state.metadata else {
+            return;
+        };
+        let request = Arc::new(AtomicBool::new(false));
+        state.image_request = Some(request.clone());
+        let paths = &metadata.image_paths;
+        if paths.len() == state.images.len()
+            && paths.iter().all(|path| state.images.contains_key(path))
+        {
+            return;
+        }
+        let paths = paths.clone();
+        let previous = state.images.clone();
+        let pending = request.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { load_preview_images(&scope, paths, &previous, &pending) });
+        cx.spawn(async move |view, cx| {
+            let Some(images) = task.await else {
+                return;
+            };
+            let _ = view.update(cx, |this, cx| {
+                if !request.load(Ordering::Acquire) {
+                    this.files.markdown.replace_images(images, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn markdown_document(
+        &self,
+        doc: &Document,
+        editor: AnyElement,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if !markdown_path(&doc.path) {
+            return editor;
+        }
+        let state = &self.files.markdown;
+        let wide = w.viewport_size().width >= px(1060.);
+        let visible_mode = state.mode.visible(w);
+        let edit = visible_mode != Mode::Preview;
+        let preview = visible_mode != Mode::Edit;
+        let mut top = Toolbar::new("files-markdown-tools")
+            .aria_label(message("files_md_format_tools"))
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted);
+        for (id, key, mode) in [
+            ("files-md-edit", "files_md_edit", Mode::Edit),
+            ("files-md-preview", "files_md_preview", Mode::Preview),
+            ("files-md-split", "files_md_split", Mode::Split),
+        ] {
+            if mode == Mode::Split && !wide {
+                continue;
+            }
+            top = top.child(
+                Button::new(id)
+                    .small()
+                    .ghost()
+                    .label(message(key))
+                    .selected(mode == visible_mode)
+                    .toggled(mode == visible_mode)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.files.markdown.mode = mode;
+                        if mode.visible(w) != Mode::Split {
+                            this.focus_file_document(w, cx);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        top = self.markdown_edit_tools(top, edit, cx);
+        let outline = cx.entity().downgrade();
+        let broken_links = outline.clone();
+        let generation = self.files.generation;
+        let revision = state.revision;
+        let has_broken_links = state
+            .metadata
+            .as_ref()
+            .is_some_and(|data| !data.broken.is_empty());
+        // Both triggers stay in the toolbar while background metadata is pending.
+        top = top
+            .child(div().flex_1())
+            .child(
+                file_icon_button(
+                    "files-md-outline",
+                    "files_md_outline",
+                    assets::IconName::ListTree,
+                )
+                .small()
+                .disabled(
+                    state
+                        .metadata
+                        .as_ref()
+                        .is_none_or(|data| data.headings.is_empty()),
+                )
+                .on_click(|_, _, _| {})
+                .dropdown_menu(move |mut menu, w, cx| {
+                    let Some(entity) = outline.upgrade() else {
+                        return menu;
+                    };
+                    if let Some(data) = &entity.read(cx).files.markdown.metadata {
+                        for heading in &data.headings {
+                            let entity = outline.clone();
+                            let offset = heading.offset;
+                            menu = menu.item(PopupMenuItem::new(heading.label.clone()).on_click(
+                                move |_, w, cx| {
+                                    let _ = entity.update(cx, |this, cx| {
+                                        if this.files.generation == generation
+                                            && this.files.markdown.revision == revision
+                                        {
+                                            this.goto_markdown_offset(offset, w, cx);
+                                        }
+                                    });
+                                },
+                            ));
+                        }
+                    }
+                    menu.label(message("files_md_outline"))
+                        .max_w((w.viewport_size().width - px(32.)).min(px(440.)))
+                        .max_h((w.viewport_size().height * 0.55).min(px(330.)))
+                        .scrollable(true)
+                }),
+            )
+            .child(
+                file_icon_button(
+                    "files-md-broken",
+                    "files_md_broken",
+                    assets::IconName::Link2Off,
+                )
+                .small()
+                .disabled(!has_broken_links)
+                .when(has_broken_links, |button| {
+                    button
+                        .label(message("files_md_broken"))
+                        .text_color(cx.theme().danger_foreground)
+                })
+                .on_click(|_, _, _| {})
+                .dropdown_menu(move |mut menu, w, cx| {
+                    let Some(entity) = broken_links.upgrade() else {
+                        return menu;
+                    };
+                    if let Some(data) = &entity.read(cx).files.markdown.metadata {
+                        for url in &data.broken {
+                            menu = menu.item(PopupMenuItem::label(url.clone()));
+                        }
+                    }
+                    menu.label(message("files_md_broken"))
+                        .max_w((w.viewport_size().width - px(32.)).min(px(440.)))
+                        .max_h((w.viewport_size().height * 0.55).min(px(330.)))
+                        .scrollable(true)
+                }),
+            );
+        let panel = div()
+            .id("files-markdown")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(top);
+        let mut body = div().flex().flex_1().min_w_0().min_h_0();
+        if edit {
+            body = body.child(self.markdown_editor(editor, w, cx));
+        }
+        if preview {
+            let owner = cx.entity().downgrade();
+            let links = owner.clone();
+            let (revision, source) = state.source.clone().unwrap_or_default();
+            let generation = self.files.generation;
+            let scoped = doc.generation == generation && self.files.scope.is_some();
+            let can_run = scoped && revision == state.revision;
+            let images = state.images.clone();
+            let parent_path = doc.path.parent().unwrap_or(Path::new("")).to_path_buf();
+            let text = TextView::markdown("files-preview-text", source)
+                .track_focus(self.files.preview_focus())
+                .scrollable(true)
+                .with_estimated_block_height(px(40.))
+                .image_source(move |url| {
+                    local_link(&parent_path, url.as_ref())
+                        .and_then(|path| images.get(&path).and_then(Option::as_ref))
+                        .map_or_else(
+                            || ImageSource::Custom(Arc::new(|_, _| None)),
+                            |image| ImageSource::Render(image.clone()),
+                        )
+                })
+                .on_link_click(move |url, _, w, cx| {
+                    let _ = links.update(cx, |this, cx| {
+                        if (scoped || external(url.as_str()))
+                            && this.files.generation == generation
+                            && this.files.markdown.revision == revision
+                        {
+                            this.follow_markdown_link(url.as_str(), w, cx);
+                        }
+                    });
+                })
+                .markdown_block_parser(parse_command)
+                .markdown_block_renderer(RUN_BLOCK, move |node, _, cx| {
+                    let view = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .bg(cx.theme().muted);
+                    if can_run
+                        && let Some(run) = node.data::<RunBlock>()
+                        && let Some(range) = node.source_range()
+                    {
+                        let button_owner = owner.clone();
+                        let menu_owner = owner.clone();
+                        let for_button = run.clone();
+                        let for_menu = run.clone();
+                        let start = range.start;
+                        return context_menu::attach(
+                            view.id(("files-md-block", start)),
+                            move |menu, _, _| {
+                                let for_menu = for_menu.clone();
+                                menu.item(context_menu::target_item(
+                                    message("files_command_view"),
+                                    true,
+                                    menu_owner.clone(),
+                                    move |this, w, cx| {
+                                        this.view_command(
+                                            generation,
+                                            revision,
+                                            start,
+                                            for_menu.clone(),
+                                            w,
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            },
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("files-md-view-command")
+                                    .small()
+                                    .ghost()
+                                    .label(message("files_command_view"))
+                                    .on_click(move |_, w, cx| {
+                                        let _ = button_owner.update(cx, |this, cx| {
+                                            this.view_command(
+                                                generation,
+                                                revision,
+                                                start,
+                                                for_button.clone(),
+                                                w,
+                                                cx,
+                                            )
+                                        });
+                                    }),
+                            ),
+                        )
+                        .child(code_text("files-md-code", node.as_text(), cx))
+                        .into_any_element();
+                    }
+                    view.child(code_text("files-md-code", node.as_text(), cx))
+                        .into_any_element()
+                });
+            body = body.child(
+                div()
+                    .id("files-preview")
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .px_5()
+                    .py_4()
+                    .when(edit, |pane| {
+                        pane.border_l_1().border_color(cx.theme().border)
+                    })
+                    .child(div().size_full().max_w(px(680.)).mx_auto().child(text)),
+            );
+        }
+        panel.child(body).into_any_element()
+    }
+
+    fn goto_markdown_offset(&mut self, offset: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.files.markdown.mode == Mode::Preview {
+            self.files.markdown.mode = Mode::Edit;
+        }
+        if w.viewport_size().width < px(1060.) && self.files.markdown.mode == Mode::Split {
+            self.files.markdown.mode = Mode::Edit;
+        }
+        let source = self.files.editor().read(cx).value();
+        if let Some(before) = source.get(..offset) {
+            let line = before.bytes().filter(|&byte| byte == b'\n').count();
+            self.files.editor().update(cx, |editor, cx| {
+                editor.set_cursor_position(Position::new(line as u32, 0), w, cx)
+            });
+            let editor = self.files.editor().clone();
+            w.on_next_frame(move |w, cx| {
+                editor.update(cx, |state, cx| state.focus(w, cx));
+            });
+        }
+        cx.notify();
+    }
+
+    fn follow_markdown_link(&mut self, url: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if external(url) {
+            cx.open_url(url);
+            return;
+        }
+        if let Some(anchor) = url.strip_prefix('#') {
+            if let Some(offset) = decode(anchor).and_then(|slug| {
+                self.files
+                    .markdown
+                    .metadata
+                    .as_ref()?
+                    .headings
+                    .iter()
+                    .find(|heading| heading.slug == slug)
+                    .map(|heading| heading.offset)
+            }) {
+                self.goto_markdown_offset(offset, w, cx);
+            }
+            return;
+        }
+        if let Some(path) = self
+            .files
+            .document
+            .as_ref()
+            .and_then(|doc| local_link(doc.path.parent()?, url))
+        {
+            self.navigate_file(path, None, w, cx);
+        } else {
+            self.files.notice = Some(message("files_md_broken"));
+            cx.notify();
+        }
+    }
+
+    fn view_command(
+        &mut self,
+        generation: u64,
+        revision: u64,
+        start: usize,
+        block: RunBlock,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if generation != self.files.generation
+            || revision != self.files.markdown.revision
+            || self.file_navigation_busy()
+            || self
+                .files
+                .markdown
+                .metadata
+                .as_ref()
+                .and_then(|data| data.commands.get(&start))
+                != Some(&block)
+        {
+            return false;
+        }
+        let Some((scope, doc)) = self
+            .files
+            .scope
+            .clone()
+            .zip(self.files.document.as_ref())
+            .filter(|(_, doc)| doc.generation == generation)
+        else {
+            return false;
+        };
+        let Some(original) = doc.original().cloned() else {
+            return false;
+        };
+        let snapshot = match CommandSnapshot::new(scope, doc.path.clone(), original, start, block) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                self.files.notice = Some(failed(error));
+                cx.notify();
+                return true;
+            }
+        };
+        let cancel_focus = cx.focus_handle().tab_stop(true);
+        let initial = std::cell::Cell::new(true);
+        let initial_focus = cancel_focus.clone();
+        let running = Arc::new(AtomicBool::new(false));
+        self.files.markdown.running = running.clone();
+        let valid = Arc::new(AtomicBool::new(true));
+        self.files.markdown.valid = Some(valid.clone());
+        let owner = cx.entity().downgrade();
+        let view = cx.new(|cx| CommandDialog {
+            snapshot,
+            generation,
+            revision,
+            owner,
+            cancel_focus,
+            running: running.clone(),
+            valid,
+            cancel: None,
+            source_scroll: ScrollHandle::new(),
+            output: Output::default(),
+            status: None,
+            finished: false,
+            execute_focus: cx.focus_handle().tab_stop(true),
+        });
+        let width = (w.viewport_size().width - px(32.)).clamp(px(260.), px(680.));
+        w.open_alert_dialog(cx, move |dialog, w, cx| {
+            if initial.replace(false) {
+                initial_focus.focus(w, cx);
+            }
+            let command_dialog = view.clone();
+            dialog
+                .title(
+                    div()
+                        .id("files-command-title")
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(message("files_command_view"))
+                        .child(message("files_command_view")),
+                )
+                .width(width)
+                .child(view.clone())
+                .footer(view.read(cx).actions(&view))
+                .on_ok(move |_, w, cx| {
+                    // GPUI routes Enter here before the focused button can handle it.
+                    if command_dialog.read(cx).execute_focus.is_focused(w) {
+                        command_dialog.update(cx, |dialog, cx| dialog.execute(w, cx));
+                        w.refresh();
+                    }
+                    false
+                })
+                .on_cancel({
+                    let running = running.clone();
+                    move |_, _, _| !running.load(Ordering::Acquire)
+                })
+        });
+        true
+    }
+}
+
+struct CommandSnapshot {
+    scope: FileScope,
+    document: DirectoryEntry,
+    original: TextDocument,
+    directory: PathBuf,
+    cwd: PathBuf,
+    identity: FileIdentity,
+    start: usize,
+    run: RunBlock,
+}
+
+impl CommandSnapshot {
+    fn new(
+        scope: FileScope,
+        path: PathBuf,
+        original: TextDocument,
+        start: usize,
+        run: RunBlock,
+    ) -> io::Result<Self> {
+        let directory = path.parent().unwrap_or(Path::new("")).to_owned();
+        Ok(Self {
+            cwd: scope.resolve(&directory)?,
+            identity: scope.directory_identity(&directory)?,
+            document: scope.entry(&path)?,
+            scope,
+            directory,
+            original,
+            start,
+            run,
+        })
+    }
+}
+
+struct CommandDialog {
+    snapshot: CommandSnapshot,
+    generation: u64,
+    revision: u64,
+    owner: WeakEntity<FolderView>,
+    cancel_focus: FocusHandle,
+    execute_focus: FocusHandle,
+    running: Arc<AtomicBool>,
+    valid: Arc<AtomicBool>,
+    cancel: Option<Arc<AtomicBool>>,
+    source_scroll: ScrollHandle,
+    output: Output,
+    status: Option<SharedString>,
+    finished: bool,
+}
+
+impl Drop for CommandDialog {
+    fn drop(&mut self) {
+        cancel(&mut self.cancel);
+        self.running.store(false, Ordering::Release);
+    }
+}
+
+fn current_block(source: &str, start: usize) -> Option<RunBlock> {
+    let mut result = None;
+    visit(&blocks(source), &mut |node| {
+        if let BlockNode::Custom { node, .. } = node
+            && node
+                .source_range()
+                .is_some_and(|range: Range<usize>| range.start == start)
+        {
+            result = node.data::<RunBlock>().cloned();
+        }
+    });
+    result
+}
+
+impl CommandDialog {
+    fn execute(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.finished
+            || self.running.load(Ordering::Acquire)
+            || !self.valid.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let Some(folder) = self.owner.upgrade() else {
+            return;
+        };
+        let folder = folder.read(cx);
+        let snapshot = &self.snapshot;
+        let current = folder
+            .files
+            .scope
+            .as_ref()
+            .zip(folder.files.document.as_ref())
+            .filter(|(_, document)| {
+                folder.files.generation == self.generation
+                    && document.path == snapshot.document.path
+                    && document.generation == self.generation
+            });
+        let Some((scope, document)) = current else {
+            self.status = Some(message("files_stale"));
+            cx.notify();
+            return;
+        };
+        if folder.files.markdown.revision != self.revision {
+            let run = current_block(
+                folder.files.editor().read(cx).value().as_str(),
+                snapshot.start,
+            );
+            let Some((run, original)) = run.zip(document.original().cloned()) else {
+                self.finished = true;
+                self.status = Some(message("files_command_changed"));
+                cx.notify();
+                return;
+            };
+            let updated = match CommandSnapshot::new(
+                scope.clone(),
+                document.path.clone(),
+                original,
+                snapshot.start,
+                run,
+            ) {
+                Ok(updated) => updated,
+                Err(error) => {
+                    self.finished = true;
+                    self.status = Some(failed(error));
+                    cx.notify();
+                    return;
+                }
+            };
+            self.revision = folder.files.markdown.revision;
+            let changed = updated.run != snapshot.run
+                || updated.identity != snapshot.identity
+                || updated.cwd != snapshot.cwd
+                || !updated.original.same_snapshot(&snapshot.original);
+            self.snapshot = updated;
+            if changed {
+                self.status = Some(message("files_command_changed"));
+                cx.notify();
+                return;
+            }
+        }
+        if !claim_run(&self.running, &self.valid) {
+            return;
+        }
+        let snapshot = &self.snapshot;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
+        let valid = self.valid.clone();
+        let owner = self.owner.clone();
+        let store_cancel = cancel.clone();
+        let _ = owner.update(cx, |this, cx| {
+            this.files.markdown.command = Some(store_cancel);
+            cx.notify();
+        });
+        let scope = snapshot.scope.clone();
+        let path = snapshot.document.clone();
+        let original = snapshot.original.clone();
+        let directory = snapshot.directory.clone();
+        let cwd = snapshot.cwd.clone();
+        let identity = snapshot.identity;
+        let run = snapshot.run.clone();
+        let (send, receive) = async_channel::bounded(3);
+        let task = cx.background_executor().spawn(async move {
+            let disk = scope.text(&path.path)?;
+            if !valid.load(Ordering::Acquire) {
+                return Ok(Execution::Stale);
+            }
+            if !path.is_current(&scope)?
+                || disk
+                    .as_ref()
+                    .is_none_or(|doc| !doc.same_snapshot(&original))
+            {
+                return Ok(Execution::DocumentChanged(disk));
+            }
+            let fresh_path = scope.resolve(&directory)?;
+            let fresh_identity = scope.directory_identity(&directory)?;
+            if fresh_path != cwd || fresh_identity != identity {
+                return Ok(Execution::DirectoryChanged(fresh_path, fresh_identity));
+            }
+            document_command::run(run.kind, run.command, cwd, cancel, |output| {
+                let _ = send.send_blocking(output);
+            })
+            .map(Execution::Done)
+        });
+        cx.spawn_in(w, async move |view, cx| {
+            while let Ok(output) = receive.recv().await {
+                let _ = view.update_in(cx, |this, w, cx| {
+                    this.output = output;
+                    w.refresh();
+                    cx.notify();
+                });
+            }
+            let result = task.await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.cancel = None;
+                this.running.store(false, Ordering::Release);
+                this.finished = true;
+                this.status = Some(match result {
+                    Ok(Execution::DirectoryChanged(cwd, identity)) => {
+                        this.snapshot.cwd = cwd;
+                        this.snapshot.identity = identity;
+                        this.finished = false;
+                        message("files_command_changed")
+                    }
+                    Ok(Execution::DocumentChanged(Some(latest))) => {
+                        this.finished = !this.refresh_snapshot(latest, w, cx);
+                        message("files_command_changed")
+                    }
+                    Ok(Execution::DocumentChanged(None) | Execution::Stale) => {
+                        message("files_command_changed")
+                    }
+                    Ok(Execution::Done(Outcome::Exited(status))) => {
+                        format!("{} {status}", message("files_command_exit")).into()
+                    }
+                    Ok(Execution::Done(Outcome::Stopped)) => message("files_stopped"),
+                    Err(error) => failed(error),
+                });
+                let running = this.running.clone();
+                let _ = this.owner.update(cx, |folder, cx| {
+                    if Arc::ptr_eq(&folder.files.markdown.running, &running) {
+                        folder.files.markdown.command = None;
+                        cx.notify();
+                    }
+                });
+                w.refresh();
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn refresh_snapshot(
+        &mut self,
+        latest: TextDocument,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let path = self.snapshot.document.path.clone();
+        let start = self.snapshot.start;
+        let generation = self.generation;
+        let Some(run) = current_block(&latest.text, start) else {
+            return false;
+        };
+        let owner = self.owner.clone();
+        let updated = owner
+            .update(cx, |folder, cx| {
+                let document = folder.files.document.as_ref()?;
+                if generation != folder.files.generation
+                    || document.path != path
+                    || folder.files.dirty(cx)
+                {
+                    return None;
+                }
+                let scope = folder.files.scope.clone()?;
+                let snapshot =
+                    CommandSnapshot::new(scope, path, latest.clone(), start, run).ok()?;
+                let text = latest.text.clone();
+                folder.files.document.as_mut()?.content = Arc::new(DocumentContent::Text(latest));
+                folder.load_editor_text(text, None, w, cx);
+                cx.notify();
+                Some((snapshot, folder.files.markdown.revision))
+            })
+            .ok()
+            .flatten();
+        if let Some((snapshot, revision)) = updated {
+            self.snapshot = snapshot;
+            self.revision = revision;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn claim_run(running: &AtomicBool, valid: &AtomicBool) -> bool {
+    valid.load(Ordering::Acquire)
+        && running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+}
+
+enum Execution {
+    Stale,
+    DocumentChanged(Option<TextDocument>),
+    DirectoryChanged(PathBuf, FileIdentity),
+    Done(Outcome),
+}
+
+#[cfg(test)]
+#[path = "markdown_tests.rs"]
+mod tests;
+
+fn code_text(id: &'static str, text: &str, cx: &App) -> impl IntoElement {
+    let mut visible = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() && !matches!(ch, '\n' | '\t')
+            || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
+            visible.extend(ch.escape_default());
+        } else {
+            visible.push(ch);
+        }
+    }
+    Label::new(visible)
+        .id(id)
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_sm()
+}
+
+impl Render for CommandDialog {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = self.running.load(Ordering::Acquire);
+        let command_height = (w.viewport_size().height * 0.22).max(px(42.));
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Label::new(message("files_command_permission")))
+            .child(Label::new(path_label(&self.snapshot.cwd)))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id("files-command-text")
+                            .max_h(command_height)
+                            .track_scroll(&self.source_scroll)
+                            .overflow_scroll()
+                            .child(code_text(
+                                "files-command-source",
+                                &self.snapshot.run.command,
+                                cx,
+                            )),
+                    )
+                    .scrollbar(&self.source_scroll, ScrollbarAxis::Both),
+            )
+            .when(running || self.finished || self.status.is_some(), |d| {
+                d.child(
+                    v_flex()
+                        .id("files-command-output")
+                        .child(Label::new(message("files_command_stdout")))
+                        .child(code_text("files-command-stdout", &self.output.stdout, cx))
+                        .child(Label::new(message("files_command_stderr")))
+                        .child(code_text("files-command-stderr", &self.output.stderr, cx))
+                        .when(
+                            self.output.stdout_truncated || self.output.stderr_truncated,
+                            |d| d.child(Label::new(message("files_command_truncated"))),
+                        ),
+                )
+            })
+            .when_some(self.status.clone(), |d, status| {
+                d.child(
+                    div()
+                        .id("files-command-status")
+                        .role(Role::Status)
+                        .aria_label(status.clone())
+                        .child(status),
+                )
+            })
+    }
+}
+
+impl CommandDialog {
+    fn actions(&self, view: &Entity<Self>) -> Toolbar {
+        let running = self.running.load(Ordering::Acquire);
+        let stop = view.downgrade();
+        let execute = stop.clone();
+        Toolbar::new("files-command-actions")
+            .aria_label(message("files_command_view"))
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .justify_end()
+            .child(
+                button(
+                    "files-command-close",
+                    if self.finished {
+                        "files_close"
+                    } else {
+                        "diff_cancel"
+                    },
+                )
+                .track_focus(&self.cancel_focus)
+                .disabled(running)
+                .on_click(|_, w, cx| w.close_dialog(cx)),
+            )
+            .when(running, |d| {
+                d.child(
+                    button("files-command-stop", "files_stop").on_click(move |_, _, cx| {
+                        let _ = stop.update(cx, |this, cx| {
+                            if let Some(cancel) = &this.cancel {
+                                cancel.store(true, Ordering::Release);
+                            }
+                            cx.notify();
+                        });
+                    }),
+                )
+            })
+            .child(
+                button("files-command-execute", "files_command_execute")
+                    .track_focus(&self.execute_focus)
+                    .disabled(running || self.finished || !self.valid.load(Ordering::Acquire))
+                    .on_click(move |_, w, cx| {
+                        let _ = execute.update(cx, |this, cx| this.execute(w, cx));
+                        w.refresh();
+                    }),
+            )
+    }
+}

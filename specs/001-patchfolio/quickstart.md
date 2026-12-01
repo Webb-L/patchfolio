@@ -34,6 +34,23 @@ FR-002、FR-003 从主窗口的「审阅版本」进入，在隔离 X11 会话�
 - 使用可清理的真实临时仓库或本地裸仓库。测试账号、仓库配置与终端凭据隔离。真实用户仓库只用于经授权的只读观察。
 - 在工程根目录运行 `cargo test --locked` 和 `cargo run --locked`。打包前运行 `cargo build --release --locked`，再用 `cargo packager --config Packager.toml --formats appimage`、`--formats nsis` 或 `--formats dmg` 生成当前平台的对应产物。
 
+## GitHub Release 草稿
+
+1. 确认要打包的提交包含源码、锁文件和打包资源，并且 `Cargo.toml`、`Cargo.lock`、`Packager.toml` 的项目版本一致。创建并推送对应的版本标签，例如 `v0.1.0`。
+2. 在 GitHub 的 **Actions → Package Release → Run workflow** 中选择默认分支，输入已推送的标签。工作流从同一标签为三个平台打包。
+3. 三个平台都成功后，在 **Releases** 中核对同标签的草稿、自动生成的说明和下表的十二个附件。上传中断可重跑同一标签补齐附件。公开发布前完成原生安装验收、正式签名和 macOS 公证，再从草稿执行发布。
+
+| 平台 | Release 附件 |
+| --- | --- |
+| Linux x86_64 | AppImage、Ubuntu 24.04 及兼容系统的 DEB、Fedora 的 RPM、Arch Linux 的 `.pkg.tar.zst`、Flatpak、Snap。 |
+| Windows x64 | NSIS 安装程序（`.exe`）、MSI、免安装 ZIP。ZIP 解压后运行 `patchfolio.exe`。 |
+| macOS arm64 | DMG、安装到「应用程序」的 PKG、含 `Patchfolio.app` 的 ZIP。 |
+
+Linux 原生包可用 `sudo apt install ./文件.deb`、`sudo dnf install ./文件.rpm` 或 `sudo pacman -U ./文件.pkg.tar.zst` 安装。AppImage 和原生包需要宿主 glibc 2.39 或更新版本。
+
+- Flatpak 使用 `flatpak install --user ./文件.flatpak` 侧载，首次安装可从 Flathub 获取 Freedesktop Platform 26.08。包内提供 Git，应用具备宿主文件访问权限，可打开主目录和挂载盘上的仓库及关联工作树。
+- Snap 使用 `sudo snap install --dangerous --classic ./文件.snap` 侧载。经典模式使用宿主 Git 2.43+、glibc 2.39+、会话及图形库，适合需要访问任意仓库路径和系统凭据的场景。
+
 ## 阶段一 · 日常 Git
 
 Q02 已在 Linux X11、Git 2.43.0 和 2.56.1 以键盘及 AT-SPI 实测。按行暂存后，只有所选行进入索引；提交钩子拒绝时保留草稿与索引，修订后未暂存的内容仍在工作区。Q05 在隔离 X11 中使用本地裸仓库与受控认证端点，核对了分支和远程管理、Fetch/Pull/Push、认证失败后重试，以及克隆检出失败后的恢复。以下步骤可在发行包中复验。

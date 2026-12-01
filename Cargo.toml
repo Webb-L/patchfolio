@@ -1,0 +1,55 @@
+[package]
+name = "patchfolio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+async-channel = "2"
+cap-fs-ext = "=3.4.6"
+cap-std = "=3.4.6"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+dunce = "1"
+gpui-kit = "=0.11.0"
+ignore = "0.4"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+lsp-types = "=0.97.0"
+regex = "1"
+rust-i18n = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+similar = "2.7"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+sys-locale = "0.3"
+tempfile = "3"
+two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify = "9"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+notify = "8"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(not(windows))'.dependencies]
+trash = "=5.4.0"
+
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+serde-saphyr = "1"
+url = "2"
+
+[patch.crates-io]
+accesskit_atspi_common = { path = "compat/accesskit-atspi-common" }
+gpui-base = { path = "compat/gpui-base" }
+gpui-component = { path = "compat/gpui-component" }
+# GPUI's X11 backend still selects the 0.3 API, which rejects CJK Compound Text.
+xim-ctext = { path = "compat/xim-ctext" }

@@ -1,0 +1,14 @@
+name = "patchfolio"
+productName = "Patchfolio"
+version = "0.1.0"
+identifier = "dev.patchfolio.desktop"
+publisher = "Patchfolio"
+description = "Desktop Git history and diff viewer"
+category = "DeveloperTool"
+icons = ["assets/patchfolio.png"]
+binaries = [{ path = "patchfolio", main = true }]
+binariesDir = "target/release"
+outDir = "target/packages"
+
+[appimage.files]
+"assets/linux-licenses" = "usr/share/licenses/patchfolio"

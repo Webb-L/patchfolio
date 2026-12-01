@@ -1,0 +1,7 @@
+/target/
+*.AppImage
+*.dmg
+*.msi
+*-setup.exe
+/.idea/
+*.rs.bk
