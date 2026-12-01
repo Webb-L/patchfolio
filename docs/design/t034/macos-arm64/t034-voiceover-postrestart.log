@@ -1,0 +1,18 @@
+Patchfolio.app/Contents/MacOS/patchfolio: Mach-O 64-bit executable arm64
+VOICEOVER ON
+AX FOCUS candidate-window ['Patchfolio', '打开仓库']
+VOICEOVER PHYSICAL MODIFIERS 125 917504 0
+AX FOCUS vo-interact ['Patchfolio', '返回最近打开的项目']
+VOICEOVER PHYSICAL MODIFIERS 124 786432 0
+AX FOCUS vo-right-0 ['Patchfolio', '切换文件夹（当前为 qa-repo）']
+VOICEOVER PHYSICAL MODIFIERS 124 786432 0
+AX FOCUS vo-right-1 ['Patchfolio', '仪表盘']
+VOICEOVER PHYSICAL MODIFIERS 124 786432 0
+AX FOCUS vo-right-2 ['Patchfolio', '变更']
+AX FOCUS search-field ['Patchfolio', '搜索已提交的路径']
+AX FOCUS direct-tab-0 ['Patchfolio', '查找文件']
+AX FOCUS direct-tab-1 ['Patchfolio', '查找文件']
+AX FOCUS direct-tab-2 ['Patchfolio', '文件预览']
+AX FOCUS direct-tab-3 ['Patchfolio', '返回最近打开的项目']
+No copy event
+DMG DETACH "disk12" ejected.

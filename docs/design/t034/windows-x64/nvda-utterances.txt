@@ -1,0 +1,1 @@
+Speaking [LangChangeCommand ('zh_CN'), '跟随系统', '切换按钮', '未按下', CancellableSpeech (still valid)]

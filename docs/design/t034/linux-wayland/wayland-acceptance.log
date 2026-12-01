@@ -1,0 +1,19 @@
+Linux Wayland · d6a818cc AppImage 原生挂载启动
+git version 2.56.1
+Orca version 51.2, AT-SPI2 version: 2.62.2, Session: wayland gnome
+53a31a4f5012f1eb613c42a1d0fcda4de0708807210b65f684cc1aadf598f37f  patchfolio_0.1.0_x86_64.AppImage
+Wayland rect {'x': 80, 'y': 50, 'width': 1440, 'height': 900}
+worktree unlock bounds 575 750 88 24
+PASS Q07 linked worktree dirty and locked state, native unlock preserves files
+PASS Q07 selected change list, durable shelf, rejected conflicting restore, restored shelf, stash pop and tag creation
+Wayland rect {'x': 80, 'y': 50, 'width': 1440, 'height': 900}
+Wayland rect {'x': 80, 'y': 50, 'width': 1440, 'height': 900}
+PASS Q08 history filter, bottom graph and active repository survived restart; path results opened Rust and plain text
+Wayland rect {'x': 80, 'y': 50, 'width': 1440, 'height': 900}
+PASS Q09 Chinese to English and light to dark from Settings, preserved after restart
+PASS AppImage acceptance process exited 0
+
+Linux Wayland · Q06 合并与冲突处理
+PASS continue stays inert while unresolved conflicts exist
+PASS desktop merge, blocked continue, both resolution paths and continued commit
+PASS Q06 process exited 0

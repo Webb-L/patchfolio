@@ -1,0 +1,13 @@
+Linux Wayland · d6a818cc Orca 朗读事件摘录
+14:34:39.041611 - SPEECH OUTPUT: 'Stash、搁置或变更清单名称 entry'{'established': 'False', 'voice-type': 'system'}
+14:34:43.343411 - SPEECH OUTPUT: '标签名称 entry'{'established': 'False', 'voice-type': 'system'}
+14:34:46.533150 - SPEECH OUTPUT: '搜索提交说明 entry'{'established': 'False', 'voice-type': 'system'}
+14:34:48.123855 - SPEECH OUTPUT: '提交图高度 horizontal splitter 387.2799987792969 42 percent.'{'established': 'False', 'voice-type': 'system'}
+14:34:49.720014 - SPEECH OUTPUT: '搜索已提交的路径 entry'{'established': 'False', 'voice-type': 'system'}
+14:34:50.670034 - SPEECH OUTPUT: '搜索已提交的路径 entry code.rs'{'established': 'False', 'voice-type': 'default'}
+14:34:51.795298 - SPEECH OUTPUT: '搜索已提交的路径 entry code.rs selected'{'established': 'False', 'voice-type': 'system'}
+14:34:52.689868 - SPEECH OUTPUT: '搜索已提交的路径 entry plain.unknown'{'established': 'False', 'voice-type': 'default'}
+14:34:53.263166 - SPEECH OUTPUT: '文件预览 List with 1 item'{'established': 'False', 'voice-type': 'system'}
+14:35:59.109836 - SPEECH OUTPUT: '目标引用或提交 entry'{'established': 'False', 'voice-type': 'system'}
+14:36:01.949149 - SPEECH OUTPUT: '合并结果 entry 7 < characters HEAD'{'established': 'False', 'voice-type': 'default'}
+14:36:02.147663 - SPEECH OUTPUT: '合并结果 entry selected'{'established': 'False', 'voice-type': 'system'}

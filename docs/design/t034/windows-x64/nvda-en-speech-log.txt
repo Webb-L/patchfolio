@@ -1,0 +1,3 @@
+Input: kb(desktop):NVDA+tab
+IO - speech.speech.speak (14:55:44.025) - MainThread (4456):
+Speaking [LangChangeCommand ('zh_CN'), 'Settings', '按钮', '已聚焦']

@@ -1,0 +1,16 @@
+{
+    "source":  "d6a818cca9417dccf02d07bb1564a6bdefd8b6fe71b8ef04d76be7dd38abffdc",
+    "binarySHA256":  "5d59a80e3eea772946fd52d9143c26e26d74cf4984229a8e7e251cf516ed2cbd",
+    "result":  "passed",
+    "focus":  {
+                  "Name":  "Settings",
+                  "Role":  "ControlType.Button",
+                  "Focus":  true,
+                  "Key":  true,
+                  "Enabled":  true,
+                  "Offscreen":  false,
+                  "Rect":  "761,127,32,32"
+              },
+    "speechMethod":  "NVDA+Tab",
+    "speech":  "Speaking [LangChangeCommand (\u0027zh_CN\u0027), \u0027Settings\u0027, \u0027按钮\u0027, \u0027已聚焦\u0027]"
+}

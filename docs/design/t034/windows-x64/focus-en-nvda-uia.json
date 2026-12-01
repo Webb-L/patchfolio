@@ -1,0 +1,65 @@
+[
+    {
+        "Name":  "Patchfolio",
+        "Role":  "ControlType.Text",
+        "Focus":  false,
+        "Key":  false,
+        "Enabled":  true,
+        "Offscreen":  false,
+        "Rect":  "137,133,63,20"
+    },
+    {
+        "Name":  "Repository actions",
+        "Role":  "ControlType.Button",
+        "Focus":  false,
+        "Key":  true,
+        "Enabled":  true,
+        "Offscreen":  false,
+        "Rect":  "725,127,32,32"
+    },
+    {
+        "Name":  "Settings",
+        "Role":  "ControlType.Button",
+        "Focus":  true,
+        "Key":  true,
+        "Enabled":  true,
+        "Offscreen":  false,
+        "Rect":  "761,127,32,32"
+    },
+    {
+        "Name":  "Open a Git repository",
+        "Role":  "ControlType.Text",
+        "Focus":  false,
+        "Key":  false,
+        "Enabled":  true,
+        "Offscreen":  false,
+        "Rect":  "230,389,560,26"
+    },
+    {
+        "Name":  "Open a Git repository or choose a parent folder to review its repositories together.",
+        "Role":  "ControlType.Text",
+        "Focus":  false,
+        "Key":  false,
+        "Enabled":  true,
+        "Offscreen":  false,
+        "Rect":  "230,427,560,20"
+    },
+    {
+        "Name":  "Open repository",
+        "Role":  "ControlType.Button",
+        "Focus":  false,
+        "Key":  true,
+        "Enabled":  true,
+        "Offscreen":  false,
+        "Rect":  "230,459,154,32"
+    },
+    {
+        "Name":  "Open folder workspace",
+        "Role":  "ControlType.Button",
+        "Focus":  false,
+        "Key":  true,
+        "Enabled":  true,
+        "Offscreen":  false,
+        "Rect":  "392,459,200,32"
+    }
+]

@@ -1,0 +1,5 @@
+14:20:52.224560 - SPEECH OUTPUT: '搜索提交说明 entry Locate Needle'{'established': 'False', 'voice-type': 'default'}
+14:20:59.740674 - SPEECH OUTPUT: '提交图高度 horizontal splitter 387.2799987792969 42 percent.'{'established': 'False', 'voice-type': 'system'}
+14:21:00.930662 - SPEECH OUTPUT: '搜索已提交的路径 entry'{'established': 'False', 'voice-type': 'system'}
+14:21:02.303149 - SPEECH OUTPUT: '搜索已提交的路径 entry code.rs'{'established': 'False', 'voice-type': 'default'}
+14:21:03.694773 - SPEECH OUTPUT: '提交图'{'established': 'False', 'voice-type': 'default'}

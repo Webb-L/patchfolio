@@ -1,0 +1,8 @@
+PASS Q07 selected change list, durable shelf, rejected conflicting restore, restored shelf, stash pop and tag creation
+splitter role and bounds separator (250, 429, 1190, 5)
+PASS Q08 history filter, bottom graph and active repository survived restart; path results opened Rust and plain text
+PASS missing path named and reopened; resized graph height retained across restart
+splitter role and bounds separator (250, 429, 1190, 5)
+PASS Q08 history filter, bottom graph and active repository survived restart; path results opened Rust and plain text
+PASS missing path named and reopened; resized graph height retained across restart
+PASS Q09 wide-to-narrow settings, English dark restart and Chinese switch preserve repository content
