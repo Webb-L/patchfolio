@@ -13,7 +13,7 @@ use crate::git::repository::{RefreshQueue, Worktree, write_worktree_files};
 pub(crate) struct FileIdentity(u64, u64);
 
 impl FileIdentity {
-    pub(super) fn from(meta: &Metadata) -> Self {
+    pub(crate) fn from(meta: &Metadata) -> Self {
         Self(meta.dev(), meta.ino())
     }
 }

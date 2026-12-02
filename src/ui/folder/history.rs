@@ -4,7 +4,8 @@ use crate::git::operations::ResetMode;
 use crate::ui::conflicts::HistoryAction;
 use crate::ui::context_menu::{self, attach, copy_item, target_item};
 use crate::ui::{
-    diff::DiffEvent,
+    LatestGitRead,
+    diff::{DiffEvent, OpenRangeDiffCommit, RangeDiffView},
     history::{graph, timestamp},
 };
 use gpui_kit::base::Toolbar;
@@ -19,6 +20,9 @@ use gpui_kit::component::{
     tag::Tag,
 };
 use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
+
+mod notes;
+use notes::NotesView;
 
 const PAGE: usize = 128;
 const COMMIT_ACTIONS: [HistoryAction; 3] = [
@@ -36,8 +40,10 @@ pub(super) struct RepoLog {
     labels: HashMap<String, String>,
     pub(super) rows: Vec<Commit>,
     done: bool,
-    request: Option<Arc<AtomicBool>>,
+    request: LatestGitRead,
     error: Option<String>,
+    range_diff: Option<Entity<RangeDiffView>>,
+    notes: HashMap<String, Entity<NotesView>>,
 }
 impl RepoLog {
     pub(super) fn invalidate_snapshot(&mut self) {
@@ -51,16 +57,15 @@ impl RepoLog {
 
     pub(super) fn cancel(&mut self) {
         self.pager = None;
-        if let Some(flag) = self.request.take() {
-            flag.store(true, Ordering::Release);
-        }
+        self.request.cancel();
     }
-}
-impl Drop for RepoLog {
-    fn drop(&mut self) {
-        if let Some(flag) = &self.request {
-            flag.store(true, Ordering::Release);
-        }
+
+    fn clear(&mut self) {
+        *self = Self {
+            range_diff: self.range_diff.take(),
+            notes: std::mem::take(&mut self.notes),
+            ..Self::default()
+        };
     }
 }
 #[derive(Default)]
@@ -158,7 +163,7 @@ impl FolderView {
         } else {
             let rebuild =
                 self.scope.is_none_or(|owner| owner == i) && !self.members[i].log.rows.is_empty();
-            self.members[i].log = RepoLog::default();
+            self.members[i].log.clear();
             if rebuild {
                 self.rebuild_log();
             }
@@ -167,7 +172,7 @@ impl FolderView {
     pub(super) fn ensure_history(&mut self, cx: &mut Context<Self>) {
         for i in 0..self.members.len() {
             let m = &self.members[i];
-            if m.present && !m.log.is_current(&self.filter) && m.log.request.is_none() {
+            if m.present && !m.log.is_current(&self.filter) && !m.log.request.pending() {
                 self.load_history(i, true, cx);
             }
         }
@@ -187,7 +192,7 @@ impl FolderView {
 
         for m in &mut self.members {
             let refs = std::mem::take(&mut m.log.refs);
-            m.log = RepoLog::default();
+            m.log.clear();
             m.log.refs = refs;
         }
         self.rebuild_log();
@@ -212,7 +217,7 @@ impl FolderView {
         }
         if reset {
             m.log.invalidate_snapshot();
-        } else if m.log.done || m.log.request.is_some() || !m.log.is_current(&self.filter) {
+        } else if m.log.done || m.log.request.pending() || !m.log.is_current(&self.filter) {
             return;
         }
         let tree = m.tree.clone();
@@ -226,9 +231,8 @@ impl FolderView {
         let requested_filter = self.filter.clone();
         let mut filter = self.filter.clone();
         let refs = std::mem::take(&mut filter.refs);
-        let flag = Arc::<AtomicBool>::default();
+        let flag = m.log.request.start();
         let cancel = flag.clone();
-        m.log.request = Some(flag.clone());
         let receive = query.as_ref().and_then(|query| {
             self.stop_history_paging(Some(i));
             let pager = &mut self.members[i].log.pager;
@@ -262,14 +266,9 @@ impl FolderView {
             let result = job.await;
             let _ = view.update(cx, |this, cx| {
                 let log = &mut this.members[i].log;
-                if !log
-                    .request
-                    .as_ref()
-                    .is_some_and(|old| Arc::ptr_eq(old, &flag))
-                {
+                if !log.request.finish(&flag) {
                     return;
                 }
-                log.request = None;
                 match result {
                     Ok((q, rows)) => {
                         log.done = rows.len() < size;
@@ -494,6 +493,78 @@ impl FolderView {
         cx.notify();
     }
 
+    fn open_range_diff(&mut self, tree: Worktree, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(member) = self
+            .members
+            .iter_mut()
+            .find(|member| member.present && member.tree == tree)
+        else {
+            return;
+        };
+        let dialog = member.log.range_diff.get_or_insert_with(|| {
+            let dialog = cx.new(|cx| RangeDiffView::new(tree.clone(), w, cx));
+            cx.subscribe_in(
+                &dialog,
+                w,
+                move |this, _, event: &OpenRangeDiffCommit, _, cx| {
+                    let Some(owner) = this
+                        .members
+                        .iter()
+                        .position(|member| member.present && member.tree == tree)
+                    else {
+                        return;
+                    };
+                    if let Some((row, _)) = this.commit_row(&tree, &event.0) {
+                        this.log_cursor = row;
+                        this.log_scroll.scroll_to_item(row, ScrollStrategy::Top);
+                    }
+                    this.show_commit_detail(owner, event.0.clone(), None, cx);
+                },
+            )
+            .detach();
+            dialog
+        });
+        RangeDiffView::open(dialog.clone(), w, cx);
+    }
+
+    fn range_diff_button(&self, compact: bool, cx: &Context<Self>) -> AnyElement {
+        let label = message("range_diff");
+        let button = Button::new("range-diff")
+            .ghost()
+            .small()
+            .icon(IconName::Replace)
+            .when(!compact, |button| button.label(label.clone()))
+            .accessibility_label(label.clone())
+            .tooltip(label);
+        if let Some(tree) = self.action_target() {
+            return button
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.open_range_diff(tree.clone(), w, cx);
+                }))
+                .into_any_element();
+        }
+        let view = cx.weak_entity();
+        button
+            .disabled(self.target_count() == 0)
+            .on_click(|_, _, _| {})
+            .dropdown_menu(move |mut menu, _, cx| {
+                let Some(folder) = view.upgrade() else {
+                    return menu;
+                };
+                for (tree, _) in folder.read(cx).targets() {
+                    let tree = tree.clone();
+                    let view = view.clone();
+                    let path = dunce::simplified(&tree.root_path).display().to_string();
+                    menu = menu.item(PopupMenuItem::new(path).on_click(move |_, w, cx| {
+                        let _ =
+                            view.update(cx, |this, cx| this.open_range_diff(tree.clone(), w, cx));
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
     fn log_rows(&self, range: Range<usize>, compact: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         range
             .filter_map(|k| {
@@ -630,7 +701,7 @@ impl FolderView {
             .collect()
     }
 
-    pub(super) fn history_panel(&self, w: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn history_panel(&self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.path_search.open {
             return self.path_search_panel(cx);
         }
@@ -691,6 +762,7 @@ impl FolderView {
                     )
                     .child(self.quick_buttons(compact, cx))
                     .child(self.path_search_button(cx))
+                    .child(self.range_diff_button(compact, cx))
                     .child(
                         Button::new("graph-position")
                             .small()
@@ -807,7 +879,7 @@ impl FolderView {
             .enumerate()
             .filter(|(i, member)| member.present && self.scope.is_none_or(|owner| owner == *i))
         {
-            let pending = member.log.request.is_some();
+            let pending = member.log.request.pending();
             loading |= pending;
             if let Some(error) = &member.log.error {
                 errors.push(format!("{} · {error}", member.name));
@@ -864,7 +936,7 @@ impl FolderView {
                         .small()
                         .ghost()
                         .label(message("folder_more"))
-                        .disabled(self.members[i].log.request.is_some())
+                        .disabled(self.members[i].log.request.pending())
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.load_history(i, false, cx)),
                         ),
@@ -872,18 +944,18 @@ impl FolderView {
             }),
         );
         let main = match &self.diff {
-            Some((_, d)) if self.expanded => d.clone().into_any_element(),
-            Some((_, d)) if self.graph_at_bottom => self.split(
+            Some((owner, d)) if self.expanded => self.notes_detail(*owner, d, w, cx),
+            Some((owner, d)) if self.graph_at_bottom => self.split(
                 super::layout::Pane::GraphBottom,
-                d.clone().into_any_element(),
+                self.notes_detail(*owner, d, w, cx),
                 content.into_any_element(),
                 w,
                 cx,
             ),
-            Some((_, d)) => self.split(
+            Some((owner, d)) => self.split(
                 super::layout::Pane::Graph,
                 content.into_any_element(),
-                d.clone().into_any_element(),
+                self.notes_detail(*owner, d, w, cx),
                 w,
                 cx,
             ),
@@ -956,10 +1028,7 @@ impl FolderView {
 mod tests {
     use super::{Commit, HistoryFilter, HistoryQuery, Member, Timeline, Worktree};
     use crate::git::support::GitFixture;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::{Arc, atomic::Ordering};
     fn source(store: &str, log: &[(&str, i64)], done: bool) -> Member {
         let tree = Worktree {
             root_path: store.into(),
@@ -1031,10 +1100,9 @@ mod tests {
         let tree = Worktree::discover(&fixture.repo).unwrap();
         let filter = HistoryFilter::default();
         let mut member = Member::new(tree, "repo".into());
-        let paging = Arc::<AtomicBool>::default();
+        let paging = member.log.request.start();
         let query = HistoryQuery::resolve(&member.tree, filter.clone(), 0, &paging).unwrap();
         member.log.query = Some(Arc::new(query));
-        member.log.request = Some(paging.clone());
         member.log.cancel();
         assert!(paging.load(Ordering::Acquire));
         assert!(member.log.is_current(&filter));

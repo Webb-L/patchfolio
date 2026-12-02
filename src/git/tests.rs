@@ -157,6 +157,134 @@ fn failure_status_and_diagnostics_exclude_credentials_from_all_text() {
 }
 
 #[test]
+fn controlled_input_preserves_binary_protocol_bytes() {
+    let fixture = GitFixture::new();
+    let payload = b"-literal\0\xff\r\n";
+    let args = ["hash-object", "-w", "--stdin"].map(OsStr::new);
+    let oid = execute_with_input(&fixture.repo, &args, Mode::Write, payload, |_| {})
+        .unwrap()
+        .checked()
+        .unwrap();
+    let oid = OsStr::new(std::str::from_utf8(&oid).unwrap().trim());
+    assert_eq!(
+        fixture.git(&fixture.repo, ["cat-file".as_ref(), "blob".as_ref(), oid]),
+        payload
+    );
+}
+
+#[test]
+fn maintenance_skip_diagnostic_redacts_lock_path() {
+    let warning = b"warning: lock file '/secret/repo/objects/maintenance.lock' exists, skipping maintenance\n";
+    let diagnostic = diagnostics::read(&warning[..], |_| {}).unwrap();
+    assert_eq!(diagnostic.trim_end(), "warning: […] skipping maintenance");
+}
+
+#[test]
+fn notes_override_uses_source_objects_without_publishing_source_refs() {
+    let fixture = GitFixture::new();
+    let private = fixture.root().join("private");
+    fixture.git(
+        &fixture.repo,
+        ["init".as_ref(), "--bare".as_ref(), private.as_os_str()],
+    );
+    let source_objects = fixture.repo.join(".git/objects");
+    let head = fixture.git(&fixture.repo, ["rev-parse", "HEAD"]);
+    let oid = std::str::from_utf8(&head).unwrap().trim();
+    let args = [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "notes",
+        "--ref=patchfolio",
+        "add",
+        "-F",
+        "-",
+        oid,
+    ]
+    .map(OsStr::new);
+    let mut polluted = fixture.command(&private);
+    polluted
+        .env("GIT_OBJECT_DIRECTORY", &source_objects)
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &source_objects);
+    assert!(
+        !invoke(
+            polluted,
+            &["cat-file".as_ref(), "-e".as_ref(), oid.as_ref()],
+            Mode::Read,
+            |_| {}
+        )
+        .unwrap()
+        .status
+        .success()
+    );
+    execute_notes(&private, &args, &source_objects, b"Private note\n", |_| {})
+        .unwrap()
+        .checked()
+        .unwrap();
+    let args = ["notes", "--ref=patchfolio", "show", oid].map(OsStr::new);
+    assert_eq!(
+        execute_notes(&private, &args, &source_objects, b"", |_| {})
+            .unwrap()
+            .checked()
+            .unwrap(),
+        b"Private note\n"
+    );
+    assert!(
+        fixture
+            .git(&fixture.repo, ["for-each-ref", "refs/notes"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn archive_streams_to_file_and_reports_cancellation() {
+    let fixture = GitFixture::new();
+    let args = ["archive", "--format=tar", "HEAD"].map(OsStr::new);
+    let cancel = AtomicBool::new(true);
+    let mode = Mode::OfflineBackgroundRead(&cancel);
+    let mut file = tempfile::tempfile().unwrap();
+    assert!(matches!(
+        execute_to_file(&fixture.repo, &args, mode, &mut file, |_| {}),
+        Err(GitError::Cancelled)
+    ));
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    cancel.store(false, Ordering::Relaxed);
+    let expected = fixture.git(&fixture.repo, args);
+    let written = execute_to_file(&fixture.repo, &args, mode, &mut file, |_| {})
+        .unwrap()
+        .checked()
+        .unwrap();
+    let mut actual = Vec::new();
+    file.rewind().unwrap();
+    std::io::Read::read_to_end(&mut file, &mut actual).unwrap();
+    assert_eq!(written as usize, expected.len());
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn offline_modes_override_explicit_transport_allowlist() {
+    let fixture = GitFixture::new();
+    let cancel = AtomicBool::new(false);
+    let args = [
+        "ls-remote".as_ref(),
+        fixture.repo.as_os_str(),
+        "HEAD".as_ref(),
+    ];
+    for (mode, allowed) in [
+        (Mode::Read, true),
+        (Mode::OfflineRead, false),
+        (Mode::OfflineBackgroundRead(&cancel), false),
+        (Mode::OfflineWrite, false),
+    ] {
+        let mut command = fixture.command(&fixture.repo);
+        command.env("GIT_ALLOW_PROTOCOL", "file");
+        let output = invoke(command, &args, mode, |_| {}).unwrap();
+        assert_eq!(output.status.success(), allowed);
+    }
+}
+
+#[test]
 fn cancelling_live_read_kills_helpers_reaps_git_and_drains_pipes() {
     let fixture = GitFixture::new();
     // The helper and sleep both inherit the pipes. Killing only Git would block their readers.
@@ -167,7 +295,7 @@ fn cancelling_live_read_kills_helpers_reaps_git_and_drains_pipes() {
     let result = invoke(
         fixture.command(&fixture.repo),
         &["-c".as_ref(), alias.as_ref(), "slow".as_ref()],
-        Mode::BackgroundRead(&cancelled),
+        Mode::OfflineBackgroundRead(&cancelled),
         |_| cancelled.store(true, Ordering::Relaxed),
     );
     assert!(matches!(result, Err(GitError::Cancelled)));

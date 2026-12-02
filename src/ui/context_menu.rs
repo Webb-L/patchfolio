@@ -1,9 +1,15 @@
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use gpui_kit::{
     component::{
-        WindowExt,
+        ActiveTheme, WindowExt,
+        button::{Button, ButtonVariants},
         menu::{PopupMenu, PopupMenuItem},
+        scroll::ScrollableElement,
     },
     *,
 };
@@ -195,6 +201,110 @@ pub(super) fn copy_item(label: SharedString, text: impl Into<String>) -> PopupMe
 
 pub(super) fn action_item(label: SharedString, enabled: bool) -> PopupMenuItem {
     PopupMenuItem::new(label).disabled(!enabled)
+}
+
+pub(super) fn confirm_target(
+    window: &mut Window,
+    cx: &mut App,
+    label: SharedString,
+    scope: SharedString,
+    apply: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let pending = Rc::new(RefCell::new(Some(apply)));
+    let cancel_focus = cx.focus_handle().tab_stop(true);
+    let apply_focus = cx.focus_handle().tab_stop(true);
+    let initial_focus = cancel_focus.clone();
+    let scroll = ScrollHandle::new();
+    let max_height = (window.viewport_size().height - px(230.)).max(px(100.));
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let pending = pending.clone();
+        let activate = move |w: &mut Window, cx: &mut App| {
+            let apply = pending.borrow_mut().take();
+            w.close_dialog(cx);
+            if let Some(apply) = apply {
+                apply(w, cx);
+            }
+        };
+        let activate_by_key = activate.clone();
+        let cancel_by_key = cancel_focus.clone();
+        let apply_by_key = apply_focus.clone();
+        let scroll_by_key = scroll.clone();
+        let ring = cx.theme().ring;
+        alert
+            .title(
+                div()
+                    .id("git-confirm-title")
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(label.clone())
+                    .child(label.clone()),
+            )
+            .child(
+                div()
+                    .id("git-confirm-target")
+                    .role(Role::Group)
+                    .aria_label(scope.clone())
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .vertical_scrollbar(&scroll)
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |style| style.border_1().border_color(ring))
+                    .on_key_down(move |event: &KeyDownEvent, w, cx| {
+                        let offset = scroll_by_key.offset();
+                        let page = scroll_by_key.bounds().size.height;
+                        let bottom = -scroll_by_key.max_offset().y;
+                        let next = match event.keystroke.key.as_str() {
+                            "up" => offset.y + px(24.),
+                            "down" => offset.y - px(24.),
+                            "pageup" => offset.y + page,
+                            "pagedown" => offset.y - page,
+                            "home" => px(0.),
+                            "end" => bottom,
+                            _ => return,
+                        };
+                        scroll_by_key.set_offset(point(offset.x, next.clamp(bottom, px(0.))));
+                        w.refresh();
+                        cx.stop_propagation();
+                    })
+                    .child(scope.clone()),
+            )
+            .on_ok(move |_, w, cx| {
+                if cancel_by_key.is_focused(w) {
+                    return true;
+                }
+                if apply_by_key.is_focused(w) {
+                    activate_by_key(w, cx);
+                }
+                false
+            })
+            .footer(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("git-confirm-cancel")
+                            .label(super::message("diff_cancel"))
+                            .track_focus(&cancel_focus)
+                            .on_click(|_, w, cx| w.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("git-confirm-apply")
+                            .danger()
+                            .label(label.clone())
+                            .track_focus(&apply_focus)
+                            .on_click(move |_, w, cx| activate(w, cx)),
+                    ),
+            )
+    });
+    window.on_next_frame(move |w, cx| {
+        if w.has_active_dialog(cx) {
+            w.focus(&initial_focus, cx);
+        }
+    });
 }
 
 pub(super) fn target_item<T: 'static>(

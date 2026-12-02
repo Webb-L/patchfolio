@@ -1,12 +1,12 @@
 mod render;
 
-use super::{Page, Workspace, message};
+use super::{Page, Workspace, context_menu::confirm_target, message};
 use crate::git::{
     GitError, Progress,
     operations::{
-        Conflict, ConflictFile, ConflictMode, ConflictReview, ConflictStage, MergeResult,
-        Operation, OperationKind, OperationRequest, PreparedOperation, RebaseAction, RebaseStep,
-        RecoveryAction, ResetMode,
+        BisectAction, BisectOrigin, BisectPhase, BisectSession, Conflict, ConflictFile,
+        ConflictMode, ConflictReview, ConflictStage, MergeResult, Operation, OperationKind,
+        OperationRequest, PreparedOperation, RebaseAction, RebaseStep, RecoveryAction, ResetMode,
     },
     repository::{RefreshBatch, RefreshQueue, Worktree, WorktreeEntry, WriteError},
 };
@@ -22,7 +22,7 @@ use gpui_kit::{
 use rust_i18n::t;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     num::NonZeroU32,
     path::PathBuf,
     sync::{
@@ -120,6 +120,7 @@ impl Workspace {
         view.update(cx, |view, cx| {
             if let Some((action, target)) = &request.seed {
                 view.action = *action;
+                view.show_bisect = false;
                 view.plan = None;
                 view.target.update(cx, |input, cx| {
                     input.set_value(target.to_string_lossy().into_owned(), w, cx)
@@ -142,6 +143,7 @@ struct State {
     worktree: WorktreeEntry,
     operation: Option<Operation>,
     conflicts: Vec<Conflict>,
+    bisect: Option<BisectSession>,
 }
 
 impl State {
@@ -153,8 +155,11 @@ impl State {
             .ok_or_else(|| std::io::Error::other("Worktree disappeared"))?;
         Ok(Self {
             worktree,
-            operation: tree.operation()?,
+            operation: tree
+                .operation()?
+                .filter(|operation| operation.kind != OperationKind::Bisect),
             conflicts: tree.conflicts(cancel)?,
+            bisect: tree.bisect_session()?,
         })
     }
 }
@@ -262,6 +267,9 @@ pub(super) struct OperationsView {
     target: Entity<InputState>,
     native_target: Option<(OsString, SharedString)>,
     mainline: Entity<InputState>,
+    show_bisect: bool,
+    bisect_good: Entity<InputState>,
+    bisect_bad: Entity<InputState>,
     state: Option<State>,
     load_error: Option<GitError>,
     loading: Option<Arc<AtomicBool>>,
@@ -296,6 +304,9 @@ impl OperationsView {
             target: cx.new(|cx| InputState::new(w, cx)),
             native_target: None,
             mainline: cx.new(|cx| InputState::new(w, cx)),
+            show_bisect: false,
+            bisect_good: cx.new(|cx| InputState::new(w, cx)),
+            bisect_bad: cx.new(|cx| InputState::new(w, cx)),
             state: None,
             load_error: None,
             loading: None,
@@ -358,6 +369,10 @@ impl OperationsView {
 
     fn loaded(&mut self, state: State, w: &mut Window, cx: &mut Context<Self>) {
         self.load_error = None;
+        if state.bisect.is_some() {
+            self.show_bisect = true;
+            self.plan = None;
+        }
         if state.operation.is_none() {
             self.resolved.clear();
         }
@@ -589,6 +604,129 @@ impl OperationsView {
                 cx,
             );
         }
+    }
+
+    fn plan_bisect(
+        &mut self,
+        action: Option<BisectAction>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running() || self.loading.is_some() || self.load_error.is_some() {
+            return;
+        }
+        let Some(state) = &self.state else { return };
+        if state.operation.is_some() || !state.conflicts.is_empty() {
+            return;
+        }
+        let reviewed = state.bisect.clone();
+        if action.is_some() != reviewed.is_some() {
+            return;
+        }
+        let label = match (&reviewed, action) {
+            (Some(session), Some(action)) => bisect_action_key(session, action),
+            _ => "git_bisect_start",
+        };
+        let good = self.bisect_good.read(cx).value();
+        let bad = self.bisect_bad.read(cx).value();
+        if action.is_none() && (good.trim().is_empty() || bad.trim().is_empty()) {
+            self.notice = Some(Notice::Invalid("git_bisect_boundaries_required"));
+            cx.notify();
+            return;
+        }
+        let tree = self.tree.clone();
+        let session = reviewed.clone();
+        self.begin("git_preparing", cx);
+        let task = cx.background_executor().spawn(async move {
+            match (session, action) {
+                (Some(session), Some(action)) => tree.prepare_bisect_action(&session, action),
+                _ => tree.prepare_bisect_start(OsStr::new(good.trim()), OsStr::new(bad.trim())),
+            }
+        });
+        cx.spawn_in(w, async move |view, cx| {
+            let result = task.await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.running = None;
+                let plan = match result {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        this.notice = Some(Notice::Failed(error));
+                        this.reload(w, cx);
+                        return;
+                    }
+                };
+                let (origin, id) = plan.origin();
+                let origin = origin_label(
+                    match origin {
+                        BisectOrigin::Branch(branch) => Some(branch.as_os_str()),
+                        BisectOrigin::Detached(_) => None,
+                    },
+                    Some(id),
+                );
+                let target = if let Some((good, bad)) = plan.boundaries() {
+                    format!(
+                        "{}\n{}",
+                        t!("git_bisect_boundary_good", id = good),
+                        t!("git_bisect_boundary_bad", id = bad)
+                    )
+                } else if let Some(session) = &reviewed {
+                    if action == Some(BisectAction::Reset) {
+                        origin.clone()
+                    } else {
+                        session.current.clone()
+                    }
+                } else {
+                    return;
+                };
+                let path = dunce::simplified(&this.tree.root_path);
+                let repo = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                let scope = t!(
+                    "git_bisect_confirm_scope",
+                    repo = repo,
+                    path = path.display(),
+                    origin = origin,
+                    target = target
+                );
+                let owner = this.tree.clone();
+                let view = cx.entity().downgrade();
+                confirm_target(
+                    w,
+                    cx,
+                    message(label),
+                    scope.into_owned().into(),
+                    move |w, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if this.tree != owner
+                                || this.state.as_ref().is_none_or(|state| {
+                                    state.bisect != reviewed || state.operation.is_some()
+                                })
+                            {
+                                this.notice = Some(Notice::Failed(WriteError::Stale));
+                                this.reload(w, cx);
+                                return;
+                            }
+                            this.run(
+                                label,
+                                None,
+                                move |queue, events| {
+                                    plan.execute(queue, |progress| {
+                                        let _ = events.try_send(progress);
+                                    })
+                                    .map(|_| None)
+                                },
+                                w,
+                                cx,
+                            );
+                        });
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn prepare(
@@ -984,6 +1122,23 @@ fn origin_label(branch: Option<&std::ffi::OsStr>, head: Option<&str>) -> String 
     format!("{branch}  {}", head.unwrap_or(&message("git_no_commit")))
 }
 
+fn bisect_action_key(session: &BisectSession, action: BisectAction) -> &'static str {
+    match action {
+        BisectAction::Good => "git_bisect_mark_good",
+        BisectAction::Bad => "git_bisect_mark_bad",
+        BisectAction::Skip => "git_bisect_skip",
+        BisectAction::Reset
+            if matches!(
+                session.phase,
+                BisectPhase::FirstBad(_) | BisectPhase::Ambiguous(_)
+            ) =>
+        {
+            "git_bisect_finish"
+        }
+        BisectAction::Reset => "git_bisect_cancel",
+    }
+}
+
 fn reset_risk(mode: ResetMode) -> &'static str {
     match mode {
         ResetMode::Soft => "git_reset_soft_risk",
@@ -999,6 +1154,7 @@ fn kind_key(kind: OperationKind) -> &'static str {
         OperationKind::CherryPick => "git_cherry_pick",
         OperationKind::Revert => "git_revert",
         OperationKind::ApplyMailbox => "git_mailbox",
+        OperationKind::Bisect => "git_bisect",
         OperationKind::Unknown => "git_unknown_operation",
     }
 }

@@ -13,13 +13,14 @@ use std::{
 };
 
 use gpui_kit::{
-    base::Toolbar,
+    base::{Toolbar, actions::Confirm},
     component::{
-        ActiveTheme, Disableable, Selectable, Sizable,
+        ActiveTheme, Disableable, Selectable, Sizable, WindowExt,
         alert::Alert,
         button::{Button, ButtonVariants},
+        dialog::DialogClose,
         empty::Empty as EmptyState,
-        input::{Input, InputState},
+        input::{Editor, EditorState, Input, InputEvent, InputState},
         label::Label,
         list::ListItem,
         menu::PopupMenu,
@@ -33,10 +34,11 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use super::context_menu::{self, attach, copy_item, target_item};
-use super::{message, panel_feedback};
+use super::{LatestGitRead, message, panel_feedback};
 use crate::git::{
     GitError,
     diff::{Comparison, DiffLine, Endpoint, FileChange, FileDiff, FileStatus, Hunk},
+    history::range_diff::{Pair, PairStatus, RangeDiff, SeriesCommit},
     repository::Worktree,
 };
 
@@ -44,6 +46,504 @@ const FILE_ROW_HEIGHT: Pixels = px(28.);
 const NARROW_DIFF_WIDTH: Pixels = px(960.);
 pub(super) const LONG_LINE_BYTES: usize = 16 * 1024;
 const PAINT_LINE_BYTES: usize = 4 * 1024;
+
+const RANGE_ENDPOINTS: [&str; 4] = [
+    "range_diff_old_base",
+    "range_diff_old_tip",
+    "range_diff_new_base",
+    "range_diff_new_tip",
+];
+const RANGE_DIFF_ROW_HEIGHT: Pixels = px(48.);
+
+pub(super) struct OpenRangeDiffCommit(pub String);
+
+pub(super) struct RangeDiffView {
+    tree: Worktree,
+    inputs: [Entity<InputState>; 4],
+    result: Option<Arc<RangeDiff>>,
+    request: LatestGitRead,
+    error: Option<String>,
+    selected: usize,
+    compare_focus: FocusHandle,
+    rows_focus: FocusHandle,
+    rows_scroll: UniformListScrollHandle,
+}
+
+impl EventEmitter<OpenRangeDiffCommit> for RangeDiffView {}
+
+impl RangeDiffView {
+    pub(super) fn new(tree: Worktree, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let inputs = std::array::from_fn(|_| {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder(message("diff_reference")));
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.compare(window, cx);
+                }
+            })
+            .detach();
+            input
+        });
+        Self {
+            tree,
+            inputs,
+            result: None,
+            request: LatestGitRead::default(),
+            error: None,
+            selected: 0,
+            compare_focus: cx.focus_handle(),
+            rows_focus: cx.focus_handle().tab_stop(true),
+            rows_scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    pub(super) fn open(view: Entity<Self>, window: &mut Window, cx: &mut App) {
+        let state = view.read(cx);
+        let focus = if state.result.is_some() {
+            state.rows_focus.clone()
+        } else {
+            state.inputs[0].read(cx).focus_handle(cx)
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let closing = view.clone();
+            let comparing = view.clone();
+            dialog
+                .title(message("range_diff"))
+                .width(px(704.))
+                .close_button(false)
+                .overlay_closable(false)
+                .on_ok(move |_, window, cx| {
+                    if comparing.read(cx).compare_focus.is_focused(window) {
+                        comparing.update(cx, |this, cx| this.compare(window, cx));
+                    }
+                    false
+                })
+                .on_close(move |_, _, cx| {
+                    closing.update(cx, Self::cancel);
+                })
+                .child(view.clone())
+                .footer(range_diff_close())
+        });
+        window.on_next_frame(move |window, cx| {
+            if window.has_active_dialog(cx) {
+                window.focus(&focus, cx);
+            }
+        });
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.request.cancel();
+        cx.notify();
+    }
+
+    fn compare(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.request.pending() {
+            return;
+        }
+        let revisions = self
+            .inputs
+            .each_ref()
+            .map(|input| input.read(cx).value().trim().to_owned());
+        if let Some(index) = revisions.iter().position(String::is_empty) {
+            self.error = Some(
+                t!(
+                    "range_diff_missing_value",
+                    endpoint = message(RANGE_ENDPOINTS[index])
+                )
+                .into_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        self.result = None;
+        let tree = self.tree.clone();
+        let request = self.request.start();
+        let flag = request.clone();
+        let job = cx.background_executor().spawn(async move {
+            RangeDiff::compare(&tree, revisions.each_ref().map(OsStr::new), &flag)
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let result = job.await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                if !this.request.finish(&request) {
+                    return;
+                }
+                match result {
+                    Ok(result) => {
+                        for (input, id) in this.inputs.iter().zip(result.endpoints()) {
+                            input.update(cx, |state, cx| state.set_value(id, window, cx));
+                        }
+                        this.selected = 0;
+                        this.rows_scroll = UniformListScrollHandle::new();
+                        let focus = this.rows_focus.clone();
+                        if !result.pairs().is_empty() {
+                            window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+                        }
+                        this.result = Some(Arc::new(result));
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn results(
+        &self,
+        result: &Arc<RangeDiff>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let pairs = result.pairs();
+        let count = pairs.len();
+        let [old, new] = result.omitted_merges();
+        let announcement: SharedString = t!("range_diff_count", count = count).into_owned().into();
+        let mut results = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .id("range-diff-status")
+                    .role(Role::Status)
+                    .aria_label(announcement.clone())
+                    .child(announcement),
+            )
+            .when(old != 0 || new != 0, |results| {
+                let notice: SharedString = t!("range_diff_omitted_merges", old = old, new = new)
+                    .into_owned()
+                    .into();
+                results.child(
+                    div()
+                        .id("range-diff-merges")
+                        .role(Role::Status)
+                        .aria_label(notice.clone())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(notice),
+                )
+            });
+        let Some(pair) = pairs.get(self.selected) else {
+            return results;
+        };
+        let rows = uniform_list(
+            "range-diff-rows",
+            count,
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                let Some(result) = &this.result else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|index| {
+                        let pair = result.pairs().get(index)?;
+                        let status = range_pair_status(pair.status);
+                        let short = |commit: Option<&SeriesCommit>| {
+                            commit.map_or_else(
+                                || "–".into(),
+                                |commit| format!("{}: {}", commit.ordinal, &commit.id[..9]),
+                            )
+                        };
+                        let label = format!(
+                            "{} · {} · {} → {}",
+                            status,
+                            pair.subject,
+                            pair.old.as_ref().map_or("–", |commit| &commit.id),
+                            pair.new.as_ref().map_or("–", |commit| &commit.id)
+                        );
+                        Some(
+                            ListItem::new(("range-diff-row", index))
+                                .role(Role::ListBoxOption)
+                                .aria_selected(this.selected == index)
+                                .when(this.selected == index, |row| row.aria_active_descendant())
+                                .accessibility_label(label)
+                                .selected(this.selected == index)
+                                .h(RANGE_DIFF_ROW_HEIGHT)
+                                .w_full()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(format!("{status} · {}", pair.subject)),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!(
+                                                    "{} → {}",
+                                                    short(pair.old.as_ref()),
+                                                    short(pair.new.as_ref()),
+                                                )),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.selected = index;
+                                    window.focus(&this.rows_focus, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.rows_scroll)
+        .size_full();
+        let page = if window.viewport_size().height < px(650.) {
+            3
+        } else {
+            4
+        };
+        let height = RANGE_DIFF_ROW_HEIGHT * count.clamp(1, page) as f32;
+        results = results.child(
+            div()
+                .id("range-diff-results")
+                .role(Role::ListBox)
+                .aria_label(message("range_diff_results"))
+                .track_focus(&self.rows_focus)
+                .relative()
+                .h(height + px(2.))
+                .border_1()
+                .border_color(cx.theme().border)
+                .focus_visible(|style| style.border_color(cx.theme().ring))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    let Some(result) = &this.result else {
+                        return;
+                    };
+                    let count = result.pairs().len();
+                    let next = match event.keystroke.key.as_str() {
+                        "up" => this.selected.saturating_sub(1),
+                        "down" => this.selected + 1,
+                        "pageup" => this.selected.saturating_sub(page),
+                        "pagedown" => this.selected + page,
+                        "home" => 0,
+                        "end" => count.saturating_sub(1),
+                        _ => return,
+                    };
+                    this.selected = next.min(count.saturating_sub(1));
+                    this.rows_scroll
+                        .scroll_to_item(this.selected, ScrollStrategy::Nearest);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .child(rows)
+                .vertical_scrollbar(&self.rows_scroll),
+        );
+        results.child(self.result_actions(result, pair, cx))
+    }
+
+    fn result_actions(
+        &self,
+        result: &Arc<RangeDiff>,
+        pair: &Pair,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let mut actions = div().flex().flex_wrap().gap_2();
+        for (key, commit) in [
+            ("range_diff_open_old", &pair.old),
+            ("range_diff_open_new", &pair.new),
+        ] {
+            if let Some(commit) = commit {
+                let id = commit.id.clone();
+                actions = actions.child(Self::result_button(
+                    Button::new(key)
+                        .small()
+                        .label(message(key))
+                        .tooltip(id.clone())
+                        .accessibility_label(format!("{} · {id}", message(key))),
+                    move |this, window, cx| {
+                        this.cancel(cx);
+                        window.close_dialog(cx);
+                        cx.emit(OpenRangeDiffCommit(id.clone()));
+                    },
+                    cx,
+                ));
+            }
+        }
+        if pair.status == PairStatus::Modified {
+            let result = result.clone();
+            let selected = self.selected;
+            actions = actions.child(Self::result_button(
+                Button::new("range-diff-show-patch")
+                    .small()
+                    .label(message("range_diff_patch")),
+                move |_, window, cx| {
+                    RangeDiffPatch::open(result.clone(), selected, window, cx);
+                },
+                cx,
+            ));
+        }
+        actions
+    }
+
+    fn result_button(
+        button: Button,
+        activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> Button {
+        // The dialog binds Enter to Confirm before Button can turn it into a click.
+        let confirm = activate.clone();
+        button
+            .on_action(cx.listener(move |this, _: &Confirm, window, cx| confirm(this, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| activate(this, window, cx)))
+    }
+}
+
+impl Render for RangeDiffView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = dunce::simplified(&self.tree.root_path)
+            .display()
+            .to_string();
+        let pending = self.request.pending();
+        let narrow = window.viewport_size().width < px(665.);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_sm()
+            .child(Label::new(path))
+            .children(self.inputs.iter().zip(RANGE_ENDPOINTS).map(|(input, key)| {
+                div()
+                    .id(key)
+                    .flex()
+                    .when(narrow, |row| row.flex_col().gap_1())
+                    .when(!narrow, |row| row.items_center().gap_2())
+                    .child(Label::new(message(key)).when(!narrow, |label| label.w(px(118.))))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(input)
+                                .small()
+                                .aria_label(message(key))
+                                .readonly(pending),
+                        ),
+                    )
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("range-diff-compare")
+                            .small()
+                            .primary()
+                            .label(message("diff_compare"))
+                            .track_focus(&self.compare_focus)
+                            .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
+                    )
+                    .when(pending, |row| {
+                        row.child(panel_feedback(Some(message("range_diff_loading")), None))
+                    }),
+            )
+            .when_some(self.error.as_ref(), |body, error| {
+                body.child(
+                    Alert::error("range-diff-error", error.clone())
+                        .title(message("range_diff_error")),
+                )
+            })
+            .when_some(self.result.as_ref(), |body, result| {
+                body.child(self.results(result, window, cx))
+            })
+    }
+}
+
+fn range_pair_status(status: PairStatus) -> SharedString {
+    message(match status {
+        PairStatus::Unchanged => "range_diff_unchanged",
+        PairStatus::Modified => "range_diff_modified",
+        PairStatus::OldOnly => "range_diff_old_only",
+        PairStatus::NewOnly => "range_diff_new_only",
+    })
+}
+
+fn range_diff_close() -> impl IntoElement {
+    div().flex().justify_end().child(
+        div().child(
+            DialogClose::new().trigger(|button| button.small().label(message("files_close"))),
+        ),
+    )
+}
+
+struct RangeDiffPatch {
+    request: LatestGitRead,
+    body: Option<Result<Entity<EditorState>, String>>,
+}
+
+impl RangeDiffPatch {
+    fn open(result: Arc<RangeDiff>, index: usize, window: &mut Window, cx: &mut App) {
+        let subject = result.pairs()[index].subject.clone();
+        let detail = cx.new(|cx| {
+            let mut request = LatestGitRead::default();
+            let current = request.start();
+            let flag = current.clone();
+            let job = cx
+                .background_executor()
+                .spawn(async move { result.patch(index, &flag) });
+            cx.spawn_in(window, async move |view: WeakEntity<Self>, cx| {
+                let result = job.await;
+                let _ = view.update_in(cx, |this, window, cx| {
+                    if this.request.finish(&current) {
+                        this.body = Some(
+                            result
+                                .map(|patch| {
+                                    cx.new(|cx| {
+                                        let mut editor =
+                                            EditorState::new(window, cx).soft_wrap(true);
+                                        editor.set_value(&patch, window, cx);
+                                        editor
+                                    })
+                                })
+                                .map_err(|error| error.to_string()),
+                        );
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            Self {
+                request,
+                body: None,
+            }
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
+            let closing = detail.clone();
+            dialog
+                .title(message("range_diff_patch"))
+                .width(px(704.))
+                .close_button(false)
+                .on_close(move |_, _, cx| {
+                    closing.update(cx, |this, _| this.request.cancel());
+                })
+                .child(Label::new(subject.clone()))
+                .child(detail.clone())
+                .footer(range_diff_close())
+        });
+    }
+}
+
+impl Render for RangeDiffPatch {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        match self.body.as_ref() {
+            Some(Ok(editor)) => Editor::new(editor)
+                .readonly(true)
+                .h((window.viewport_size().height * 0.55).min(px(420.)))
+                .aria_label(message("range_diff_patch"))
+                .into_any_element(),
+            Some(Err(error)) => Alert::error("range-diff-patch-error", error.clone())
+                .title(message("range_diff_error"))
+                .into_any_element(),
+            None => panel_feedback(Some(message("range_diff_loading")), None).into_any_element(),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) enum DiffEvent {

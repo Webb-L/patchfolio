@@ -1,6 +1,6 @@
 use super::{
     Page, Workspace,
-    context_menu::{attach, copy_item, target_item},
+    context_menu::{attach, confirm_target, copy_item, target_item},
     heading, message, panel_feedback,
 };
 use crate::git::{
@@ -13,7 +13,7 @@ use crate::git::{
 use gpui_kit::{
     base::Toolbar,
     component::{
-        ActiveTheme, Disableable, Sizable, WindowExt,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         form::Field,
         group_box::GroupBox,
@@ -30,6 +30,10 @@ use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
+
+mod archive;
+mod bundle;
+mod maintenance;
 
 pub(super) struct OpenOrganization {
     pub tree: Worktree,
@@ -76,6 +80,7 @@ pub(super) struct Organization {
     target: Entity<InputState>,
     destination: Entity<InputState>,
     branch: Entity<InputState>,
+    bundle: bundle::BundleControls,
     loading: bool,
     load_error: Option<String>,
     running: bool,
@@ -180,6 +185,7 @@ impl Organization {
             target: cx.new(|cx| InputState::new(w, cx)),
             destination: cx.new(|cx| InputState::new(w, cx)),
             branch: cx.new(|cx| InputState::new(w, cx)),
+            bundle: bundle::BundleControls::new(w, cx),
             loading: false,
             load_error: None,
             running: false,
@@ -287,67 +293,15 @@ impl Organization {
         };
         let view = cx.entity().downgrade();
         let scope = format!("{}\n{target}", self.tree.root_path.display());
-        let pending = std::rc::Rc::new(std::cell::RefCell::new(Some(action)));
-        let cancel_focus = cx.focus_handle().tab_stop(true);
-        let initial_focus = cancel_focus.clone();
-        w.open_alert_dialog(cx, move |alert, _, _| {
-            let view = view.clone();
-            let target = target.clone();
-            let pending = pending.clone();
-            let snapshot = snapshot.clone();
-            let label = message(key);
-            alert
-                .title(
-                    div()
-                        .id("organize-confirm-title")
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .aria_label(label.clone())
-                        .child(label),
-                )
-                .description(
-                    div()
-                        .id("organize-confirm-target")
-                        .role(Role::Group)
-                        .aria_label(scope.clone())
-                        .child(scope.clone()),
-                )
-                .footer(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("organize-cancel")
-                                .label(message("diff_cancel"))
-                                .track_focus(&cancel_focus)
-                                .on_click(|_, w, cx| w.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("organize-confirm")
-                                .danger()
-                                .label(message(key))
-                                .on_click(move |_, w, cx| {
-                                    w.close_dialog(cx);
-                                    if let Some(action) = pending.borrow_mut().take() {
-                                        let _ = view.update(cx, |this, cx| {
-                                            if this.snapshot_current(&snapshot) {
-                                                this.run(action, target.clone(), cx);
-                                            } else {
-                                                this.notice =
-                                                    Some(Err(message("menu_stale").to_string()));
-                                                cx.notify();
-                                            }
-                                        });
-                                    }
-                                }),
-                        ),
-                )
-        });
-        w.on_next_frame(move |w, cx| {
-            if w.has_active_dialog(cx) {
-                w.focus(&initial_focus, cx);
-            }
+        confirm_target(w, cx, message(key), scope.into(), move |_, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if this.snapshot_current(&snapshot) {
+                    this.run(action, target, cx);
+                } else {
+                    this.notice = Some(Err(message("menu_stale").to_string()));
+                    cx.notify();
+                }
+            });
         });
     }
 
@@ -469,7 +423,7 @@ fn row() -> Div {
 }
 
 impl Render for Organization {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.loading || self.running;
         let blocked = busy || self.load_error.is_some();
         let notice = if let Some(error) = &self.load_error {
@@ -510,6 +464,13 @@ impl Render for Organization {
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
             );
+        let content = content
+            .child(
+                row()
+                    .child(self.archive_button(w, cx))
+                    .child(self.maintenance_button(w, cx)),
+            )
+            .child(self.bundle_controls(cx));
         let Some(model) = &self.snapshot else {
             return page.child(content.overflow_y_scrollbar()).child(footer);
         };

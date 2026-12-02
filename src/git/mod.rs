@@ -2,7 +2,8 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::io::{self, BufRead, BufReader};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Seek, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::OnceLock;
@@ -11,17 +12,22 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
+pub mod bundle;
 pub mod changes;
 pub(crate) mod dashboard;
 mod diagnostics;
 pub mod diff;
 pub(crate) mod discovery;
+pub mod export;
 pub mod history;
+pub mod maintenance;
 pub mod operations;
 use crate::process;
 pub mod refs;
 pub mod repository;
 pub mod saved_changes;
+pub mod sparse;
+pub mod submodules;
 
 pub use diagnostics::Progress;
 
@@ -33,6 +39,25 @@ pub enum Mode<'a> {
     BackgroundRead(&'a AtomicBool),
     /// The caller coordinated this mutation. User Git config, helpers and signing apply.
     Write,
+    /// Read local objects without fetching missing objects from a promisor remote.
+    OfflineRead,
+    /// Cancellable offline query or operation whose output is still private.
+    OfflineBackgroundRead(&'a AtomicBool),
+    /// Coordinated mutation without Git transports.
+    OfflineWrite,
+}
+
+impl Mode<'_> {
+    fn is_write(self) -> bool {
+        matches!(self, Self::Write | Self::OfflineWrite)
+    }
+
+    fn is_offline(self) -> bool {
+        matches!(
+            self,
+            Self::OfflineRead | Self::OfflineBackgroundRead(_) | Self::OfflineWrite
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -115,6 +140,81 @@ pub(crate) fn execute(
     invoke(git_command(cwd, mode)?, args, mode, on_progress)
 }
 
+/// Supply exact protocol bytes to Git. Like `execute`, this preserves nonzero status.
+pub(crate) fn execute_with_input(
+    cwd: &Path,
+    args: &[&OsStr],
+    mode: Mode<'_>,
+    input: &[u8],
+    on_progress: impl FnMut(Progress) + Send,
+) -> Result<GitOutput, GitError> {
+    pipe(
+        git_command(cwd, mode)?,
+        args,
+        input_file(input)?,
+        mode,
+        on_progress,
+        collect_stdout,
+    )
+}
+
+/// Stream stdout into an already-open private temporary file at its current position.
+/// The caller checks status and handles sync, cleanup, and publication.
+pub(crate) fn execute_to_file(
+    cwd: &Path,
+    args: &[&OsStr],
+    mode: Mode<'_>,
+    file: &mut File,
+    on_progress: impl FnMut(Progress) + Send,
+) -> Result<GitOutput<u64>, GitError> {
+    execute_to_file_with(cwd, args, mode, file, on_progress, |_| {})
+}
+
+fn execute_to_file_with(
+    cwd: &Path,
+    args: &[&OsStr],
+    mode: Mode<'_>,
+    file: &mut File,
+    on_progress: impl FnMut(Progress) + Send,
+    configure: impl FnOnce(&mut Command),
+) -> Result<GitOutput<u64>, GitError> {
+    let mut command = git_command(cwd, mode)?;
+    prepare_git(&mut command, args, mode);
+    configure(&mut command);
+    run_pipe(command, Stdio::null(), mode, on_progress, |stdout| {
+        Ok(io::copy(stdout, file)?)
+    })
+}
+
+/// Run a controlled Notes command in an app-owned private repository, using the
+/// caller-validated absolute object directory of the source repository.
+pub(crate) fn execute_notes(
+    cwd: &Path,
+    args: &[&OsStr],
+    objects: &Path,
+    input: &[u8],
+    on_progress: impl FnMut(Progress) + Send,
+) -> Result<GitOutput, GitError> {
+    if !objects.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Notes object directory must be absolute",
+        )
+        .into());
+    }
+    let mode = Mode::OfflineWrite;
+    let mut command = git_command(cwd, mode)?;
+    prepare_git(&mut command, args, mode);
+    command.env("GIT_OBJECT_DIRECTORY", objects);
+    run_pipe(
+        command,
+        input_file(input)?,
+        mode,
+        on_progress,
+        collect_stdout,
+    )
+}
+
 /// Consume stdout on a worker while Git is running. Return an error to stop the process.
 /// A successful consumer reads through EOF; callbacks that block must observe cancellation.
 pub(crate) fn stream(
@@ -139,10 +239,10 @@ fn git_command(cwd: &Path, mode: Mode<'_>) -> Result<Command, GitError> {
         command
     };
     if COMPATIBLE.get().is_none() {
-        let probe = if matches!(mode, Mode::Write) {
-            Mode::Read
-        } else {
-            mode
+        let probe = match mode {
+            Mode::Write => Mode::Read,
+            Mode::OfflineWrite => Mode::OfflineRead,
+            _ => mode,
         };
         let output = invoke(git(), &[OsStr::new("--version")], probe, |_| {})?.checked()?;
         check_version(&output)?;
@@ -172,11 +272,20 @@ fn invoke(
     mode: Mode<'_>,
     on_progress: impl FnMut(Progress) + Send,
 ) -> Result<GitOutput, GitError> {
-    pipe(command, args, Stdio::null(), mode, on_progress, |stdout| {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes)?;
-        Ok(bytes)
-    })
+    pipe(
+        command,
+        args,
+        Stdio::null(),
+        mode,
+        on_progress,
+        collect_stdout,
+    )
+}
+
+fn collect_stdout(stdout: &mut dyn BufRead) -> Result<Vec<u8>, GitError> {
+    let mut bytes = Vec::new();
+    stdout.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn pipe_input<T: Send>(
@@ -185,13 +294,15 @@ fn pipe_input<T: Send>(
     input: &[u8],
     read: impl FnOnce(&mut dyn BufRead) -> Result<T, GitError> + Send,
 ) -> Result<T, GitError> {
-    use std::io::{Seek, Write};
+    pipe(command, args, input_file(input)?, Mode::Write, |_| {}, read)?.checked()
+}
 
+fn input_file(input: &[u8]) -> io::Result<Stdio> {
     // An anonymous file supplies arbitrary input without pipe backpressure.
     let mut source = tempfile::tempfile()?;
     source.write_all(input)?;
     source.rewind()?;
-    pipe(command, args, source.into(), Mode::Write, |_| {}, read)?.checked()
+    Ok(source.into())
 }
 
 fn pipe<T: Send>(
@@ -202,13 +313,11 @@ fn pipe<T: Send>(
     on_progress: impl FnMut(Progress) + Send,
     read: impl FnOnce(&mut dyn BufRead) -> Result<T, GitError> + Send,
 ) -> Result<GitOutput<T>, GitError> {
-    let cancel = match mode {
-        Mode::BackgroundRead(flag) => Some(flag),
-        _ => None,
-    };
-    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        return Err(GitError::Cancelled);
-    }
+    prepare_git(&mut command, args, mode);
+    run_pipe(command, stdin, mode, on_progress, read)
+}
+
+fn prepare_git(command: &mut Command, args: &[&OsStr], mode: Mode<'_>) {
     // The selected cwd owns the repository, index and path matching, even when launched from Git.
     for key in [
         "GIT_DIR",
@@ -230,7 +339,7 @@ fn pipe<T: Send>(
         command.env_remove(key);
     }
     // A writer may explicitly select its private index. Never inherit a caller's index.
-    if !matches!(mode, Mode::Write)
+    if !mode.is_write()
         || !command
             .get_envs()
             .any(|(key, value)| key == "GIT_INDEX_FILE" && value.is_some())
@@ -238,13 +347,35 @@ fn pipe<T: Send>(
         command.env_remove("GIT_INDEX_FILE");
     }
     command.args(["--no-pager", "--literal-pathspecs"]);
-    if !matches!(mode, Mode::Write) {
+    if !mode.is_write() {
         command.arg("--no-optional-locks");
+    }
+    if mode.is_offline() {
+        command
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
     }
     command
         .args(args)
         // Progress and diagnostic clauses belong to Git's command protocol, not the UI locale.
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C");
+}
+
+fn run_pipe<T: Send>(
+    mut command: Command,
+    stdin: Stdio,
+    mode: Mode<'_>,
+    on_progress: impl FnMut(Progress) + Send,
+    read: impl FnOnce(&mut dyn BufRead) -> Result<T, GitError> + Send,
+) -> Result<GitOutput<T>, GitError> {
+    let cancel = match mode {
+        Mode::BackgroundRead(flag) | Mode::OfflineBackgroundRead(flag) => Some(flag),
+        _ => None,
+    };
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(GitError::Cancelled);
+    }
+    command
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

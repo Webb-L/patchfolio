@@ -28,6 +28,7 @@ syntect = { version = "5.3", default-features = false, features = ["parsing", "r
 sys-locale = "0.3"
 tempfile = "3"
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify = "9"
@@ -48,7 +49,6 @@ windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_Fil
 
 [dev-dependencies]
 serde-saphyr = "1"
-url = "2"
 
 [patch.crates-io]
 accesskit_atspi_common = { path = "compat/accesskit-atspi-common" }

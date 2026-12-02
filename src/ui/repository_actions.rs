@@ -1,22 +1,31 @@
 use super::{
-    Page, Workspace,
+    LatestGitRead, Page, Workspace,
     conflicts::OpenOperations,
-    context_menu::{attach, copy_item, target_item},
+    context_menu::{attach, confirm_target, copy_item, target_item},
     heading, message, panel_feedback,
 };
 use crate::git::{
-    GitError, Progress,
+    GitError, Mode, Progress,
     refs::{RefAction, RefState},
-    repository::{RefreshQueue, Worktree, WriteError},
+    repository::{RefreshBatch, RefreshQueue, Worktree, WriteError},
+    sparse::{
+        SparseBlocker, SparseBlockerKind, SparseChange, SparseFailure, SparseMode, SparsePlan,
+        SparseState,
+    },
+    submodules::{
+        self, Submodule, SubmoduleAction, SubmoduleError, SubmoduleOutcome, SubmoduleResult,
+    },
 };
 use gpui_kit::{
     base::Toolbar,
     component::{
         Disableable, Selectable, Sizable,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         form::Field as FormField,
         input::{Input, InputState},
         label::Label,
+        pagination::Pagination,
         scroll::ScrollableElement,
     },
     prelude::*,
@@ -24,9 +33,14 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 use std::{
+    collections::BTreeSet,
     ffi::{OsStr, OsString},
     io,
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,10 +57,12 @@ enum Action {
     Fetch,
     Pull,
     Push,
+    Submodules,
+    Sparse,
 }
 
 impl Action {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 14] = [
         Self::Init,
         Self::Clone,
         Self::Create,
@@ -59,6 +75,8 @@ impl Action {
         Self::Fetch,
         Self::Pull,
         Self::Push,
+        Self::Submodules,
+        Self::Sparse,
     ];
 
     fn key(self) -> &'static str {
@@ -75,6 +93,8 @@ impl Action {
             Self::Fetch => "repo_fetch",
             Self::Pull => "repo_pull",
             Self::Push => "repo_push",
+            Self::Submodules => "submodules",
+            Self::Sparse => "sparse_checkout",
         }
     }
 
@@ -88,6 +108,7 @@ impl Action {
             Self::Add | Self::Edit => &["repo_remote", "repo_address"],
             Self::Remove | Self::Fetch => &["repo_remote"],
             Self::Pull | Self::Push => &["repo_remote", "repo_remote_branch"],
+            Self::Submodules | Self::Sparse => &[],
         }
     }
 
@@ -125,7 +146,9 @@ impl Action {
                 remote: first,
                 branch: second,
             },
-            Self::Init | Self::Clone => unreachable!("handled by repository creation"),
+            Self::Init | Self::Clone | Self::Submodules | Self::Sparse => {
+                unreachable!("handled by its own form")
+            }
         }
     }
 }
@@ -165,6 +188,7 @@ impl Field {
 }
 
 pub(super) struct RepositoryActions {
+    owner: WeakEntity<Workspace>,
     tree: Option<Worktree>,
     refresh: RefreshQueue,
     state: Option<RefState>,
@@ -176,7 +200,45 @@ pub(super) struct RepositoryActions {
     status: Status,
     scope: String,
     recover_path: Option<PathBuf>,
+    submodules: SubmoduleView,
+    sparse: SparseView,
 }
+
+struct SubmoduleView {
+    read: LatestGitRead,
+    rows: Vec<Submodule>,
+    selected: BTreeSet<PathBuf>,
+    error: Option<GitError>,
+    stop: Option<Arc<AtomicBool>>,
+    stop_focus: FocusHandle,
+    action_focus: [FocusHandle; 3],
+    reports: Vec<(Role, SharedString)>,
+    progress: Option<Progress>,
+}
+
+struct SparseView {
+    read: LatestGitRead,
+    checking: bool,
+    writing: bool,
+    state: Option<Arc<SparseState>>,
+    selected: BTreeSet<PathBuf>,
+    page: usize,
+    reports: Vec<(Role, SharedString)>,
+    load_error: Option<String>,
+    entry_focus: FocusHandle,
+    action_focus: [FocusHandle; 2],
+    reload_focus: FocusHandle,
+    directory_focus: [FocusHandle; SPARSE_CHOICES_PER_PAGE],
+    scroll: ScrollHandle,
+}
+
+const SPARSE_CHOICES_PER_PAGE: usize = 30;
+
+const SUBMODULE_ACTIONS: [SubmoduleAction; 3] = [
+    SubmoduleAction::Init,
+    SubmoduleAction::Sync,
+    SubmoduleAction::Update,
+];
 
 impl EventEmitter<OpenDestination> for RepositoryActions {}
 impl EventEmitter<OpenOperations> for RepositoryActions {}
@@ -261,10 +323,12 @@ impl Workspace {
         if let Some(form) = &self.actions
             && form.read(cx).tree == tree
         {
+            form.update(cx, |this, cx| this.reload_workflow(cx));
             self.show(Page::RepositoryActions, w, cx);
             return;
         }
-        let form = cx.new(|cx| RepositoryActions::new(tree, self.refresh.clone(), w, cx));
+        let owner = cx.entity().downgrade();
+        let form = cx.new(|cx| RepositoryActions::new(owner, tree, self.refresh.clone(), w, cx));
         cx.subscribe_in(&form, w, |this, _, event: &OpenDestination, w, cx| {
             this.show(Page::Workspace, w, cx);
             this.open(event.0.clone(), w, cx);
@@ -346,6 +410,7 @@ impl RepositoryActions {
     }
 
     fn new(
+        owner: WeakEntity<Workspace>,
         tree: Option<Worktree>,
         refresh: RefreshQueue,
         w: &mut Window,
@@ -357,6 +422,7 @@ impl RepositoryActions {
             Action::Init
         };
         let mut this = Self {
+            owner,
             tree,
             refresh,
             action,
@@ -368,13 +434,58 @@ impl RepositoryActions {
             status: Status::Idle,
             scope: String::new(),
             recover_path: None,
+            submodules: SubmoduleView {
+                read: LatestGitRead::default(),
+                rows: Vec::new(),
+                selected: BTreeSet::new(),
+                error: None,
+                stop: None,
+                stop_focus: cx.focus_handle().tab_stop(true),
+                action_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                reports: Vec::new(),
+                progress: None,
+            },
+            sparse: SparseView {
+                read: LatestGitRead::default(),
+                checking: false,
+                writing: false,
+                state: None,
+                selected: BTreeSet::new(),
+                page: 1,
+                reports: Vec::new(),
+                load_error: None,
+                entry_focus: cx.focus_handle().tab_stop(true),
+                action_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+                reload_focus: cx.focus_handle().tab_stop(true),
+                directory_focus: std::array::from_fn(|_| cx.focus_handle()),
+                scroll: ScrollHandle::new(),
+            },
         };
+        for (index, focus) in this.sparse.directory_focus.iter().enumerate() {
+            cx.on_focus_in(focus, w, move |this, _, cx| {
+                // The page heading and feedback are the first two children.
+                this.sparse.scroll.scroll_to_item(index + 2);
+                cx.notify();
+            })
+            .detach();
+        }
+        for focus in [&this.sparse.entry_focus, &this.sparse.reload_focus]
+            .into_iter()
+            .chain(&this.sparse.action_focus)
+        {
+            cx.on_focus(focus, w, |this, _, cx| {
+                this.sparse.scroll.scroll_to_top_of_item(0);
+                cx.notify();
+            })
+            .detach();
+        }
         this.choose(action, w, cx);
         this.reload(cx);
         this
     }
 
     pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_workflow(cx);
         let Some(tree) = self.tree.clone() else {
             return;
         };
@@ -404,14 +515,49 @@ impl RepositoryActions {
     }
 
     pub(super) fn running(&self) -> bool {
-        self.picking || matches!(self.status, Status::Running(_))
+        self.picking
+            || matches!(self.status, Status::Running(_))
+            || self.submodules.stop.is_some()
+            || self.sparse.writing
+    }
+
+    pub(super) fn cancel_workflow_reads(&mut self) {
+        self.submodules.read.cancel();
+        self.sparse.read.cancel();
+        self.sparse.checking = false;
+    }
+
+    pub(super) fn refresh_workflows(&mut self, batch: &RefreshBatch, cx: &mut Context<Self>) {
+        if !self.running()
+            && self.tree.as_ref().is_some_and(|tree| {
+                batch.worktrees.contains(tree)
+                    || batch.worktree_refs.contains(tree)
+                    || batch.repositories.contains(&tree.common_git_dir)
+            })
+        {
+            self.reload_workflow(cx);
+        }
+    }
+
+    pub(super) fn reload_workflow(&mut self, cx: &mut Context<Self>) {
+        match self.action {
+            Action::Submodules => self.reload_submodules(cx),
+            Action::Sparse => self.reload_sparse(cx),
+            _ => {}
+        }
     }
 
     fn choose(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         if self.running() {
             return;
         }
+        self.cancel_workflow_reads();
         self.action = action;
+        self.reload_workflow(cx);
+        if action == Action::Sparse {
+            let focus = self.sparse.entry_focus.clone();
+            w.on_next_frame(move |w, cx| focus.focus(w, cx));
+        }
         self.status = Status::Idle;
         self.scope.clear();
         self.recover_path = None;
@@ -586,6 +732,887 @@ impl RepositoryActions {
         .detach();
         cx.notify();
     }
+
+    fn reload_submodules(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        if self.submodules.stop.is_some() {
+            return;
+        }
+        let request = self.submodules.read.start();
+        let cancel = request.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { Submodule::read(&tree, Mode::OfflineBackgroundRead(&cancel)) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.submodules.read.finish(&request) {
+                    return;
+                }
+                let submodules = &mut this.submodules;
+                match result {
+                    Ok(rows) => {
+                        submodules
+                            .selected
+                            .retain(|path| rows.iter().any(|row| &row.path == path));
+                        submodules.rows = rows;
+                        submodules.error = None;
+                    }
+                    Err(error) => submodules.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_submodules(&self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        let action = SUBMODULE_ACTIONS[index];
+        let selected = self
+            .submodules
+            .rows
+            .iter()
+            .filter(|row| self.submodules.selected.contains(&row.path))
+            .cloned()
+            .collect::<Vec<_>>();
+        if selected.is_empty()
+            || self.running()
+            || self.submodules.read.pending()
+            || self.submodules.error.is_some()
+        {
+            return;
+        }
+        let mut scope = tree.root_path.display().to_string();
+        for row in &selected {
+            scope.push_str(&format!(
+                "\n\n{}\n{}\n{}",
+                row.path.display(),
+                module_address(row, action),
+                module_recorded(row)
+            ));
+        }
+        let owner = self.owner.clone();
+        let view = cx.entity().downgrade();
+        confirm_target(
+            w,
+            cx,
+            message(submodule_action_key(action)),
+            scope.into(),
+            move |w, cx| {
+                let valid = owner.upgrade().is_some_and(|owner| {
+                    let workspace = owner.read(cx);
+                    workspace.page == Page::RepositoryActions
+                        && workspace
+                            .actions
+                            .as_ref()
+                            .is_some_and(|actions| actions.entity_id() == view.entity_id())
+                });
+                if valid {
+                    let _ = view.update(cx, |this, cx| {
+                        this.run_submodules(tree, index, selected, w, cx)
+                    });
+                }
+            },
+        );
+    }
+
+    fn run_submodules(
+        &mut self,
+        tree: Worktree,
+        index: usize,
+        selected: Vec<Submodule>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running() {
+            return;
+        }
+        let view = &mut self.submodules;
+        view.reports.clear();
+        if self.tree.as_ref() != Some(&tree)
+            || self.action != Action::Submodules
+            || view.error.is_some()
+            || view.read.pending()
+            || !view
+                .rows
+                .iter()
+                .filter(|row| view.selected.contains(&row.path))
+                .eq(&selected)
+        {
+            view.reports.push((Role::Alert, message("repo_stale")));
+            cx.notify();
+            return;
+        }
+        let stop = Arc::<AtomicBool>::default();
+        view.stop = Some(stop.clone());
+        view.progress = None;
+        let focus = view.stop_focus.clone();
+        let action = SUBMODULE_ACTIONS[index];
+        let queue = self.refresh.clone();
+        let (events, receiver) = async_channel::unbounded();
+        let task = cx.background_executor().spawn(async move {
+            submodules::apply(
+                &tree,
+                action,
+                &selected,
+                &queue,
+                &stop,
+                |progress| {
+                    let _ = events.try_send(Ok(progress));
+                },
+                |result| {
+                    let _ = events.try_send(Err(submodule_report(result, action)));
+                },
+            );
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            while let Ok(event) = receiver.recv().await {
+                let _ = this.update_in(cx, |this, _, cx| {
+                    let submodules = &mut this.submodules;
+                    match event {
+                        Ok(progress) => submodules.progress = Some(progress),
+                        Err(report) => {
+                            submodules.progress = None;
+                            submodules.reports.push(report);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+            task.await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                let submodules = &mut this.submodules;
+                submodules.stop = None;
+                if submodules.stop_focus.is_focused(w) {
+                    submodules.action_focus[index].focus(w, cx);
+                }
+                this.reload_submodules(cx);
+            });
+        })
+        .detach();
+        let view = cx.entity().downgrade();
+        w.on_next_frame(move |w, cx| {
+            if view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).submodules.stop.is_some())
+            {
+                w.focus(&focus, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn render_submodules(&self, mut panel: Stateful<Div>, cx: &mut Context<Self>) -> Div {
+        let submodules = &self.submodules;
+        let running = submodules.stop.is_some();
+        let loading = submodules.read.pending();
+        let unavailable = running || loading || submodules.error.is_some();
+        let mut toolbar = Toolbar::new("submodule-actions")
+            .aria_label(message("submodules"))
+            .flex()
+            .flex_wrap()
+            .gap_2();
+        for (index, action) in SUBMODULE_ACTIONS.into_iter().enumerate() {
+            let key = submodule_action_key(action);
+            toolbar = toolbar.child(
+                Button::new(key)
+                    .label(message(key))
+                    .track_focus(&submodules.action_focus[index])
+                    .disabled(unavailable || submodules.selected.is_empty())
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.confirm_submodules(index, w, cx)),
+                    ),
+            );
+        }
+        toolbar = toolbar.child(
+            Button::new("reload-submodules")
+                .label(message("repo_reload"))
+                .disabled(running || loading)
+                .on_click(cx.listener(|this, _, _, cx| this.reload_submodules(cx))),
+        );
+        if let Some(stop) = &submodules.stop {
+            let stop = stop.clone();
+            toolbar = toolbar.child(
+                Button::new("stop-submodules")
+                    .label(message("submodule_stop"))
+                    .track_focus(&submodules.stop_focus)
+                    .disabled(stop.load(Ordering::Acquire))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        stop.store(true, Ordering::Release);
+                        cx.notify();
+                    })),
+            );
+        }
+        panel = panel
+            .child(heading("submodule-heading", "submodules"))
+            .child(toolbar);
+        if let Some(error) = &submodules.error {
+            panel = panel.child(submodule_feedback(
+                "submodules-error",
+                Role::Alert,
+                diagnostic(error).into(),
+            ));
+        } else if !loading && submodules.rows.is_empty() {
+            panel = panel.child(submodule_feedback(
+                "submodules-empty",
+                Role::Status,
+                message("submodule_empty"),
+            ));
+        }
+        for (index, row) in submodules.rows.iter().enumerate() {
+            let path = row.path.clone();
+            let state = module_state(row);
+            let address = module_address(row, SubmoduleAction::Update);
+            let recorded = module_recorded(row);
+            panel = panel.child(
+                div()
+                    .id(("submodule-row", index))
+                    .role(Role::Group)
+                    .aria_label(format!(
+                        "{}\n{address}\n{recorded}\n{state}",
+                        path.display()
+                    ))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Checkbox::new(("select-submodule", index))
+                            .label(path.display().to_string())
+                            .accessibility_label(
+                                t!("submodule_select", path = path.display()).into_owned(),
+                            )
+                            .checked(submodules.selected.contains(&path))
+                            .disabled(unavailable)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                if *checked {
+                                    this.submodules.selected.insert(path.clone());
+                                } else {
+                                    this.submodules.selected.remove(&path);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(Label::new(address))
+                    .child(Label::new(recorded))
+                    .child(Label::new(state)),
+            );
+        }
+        for (index, (role, text)) in submodules.reports.iter().enumerate() {
+            panel = panel.child(submodule_feedback(
+                ("submodule-result", index),
+                *role,
+                text.clone(),
+            ));
+        }
+        let progress = if let Some(stop) = &submodules.stop {
+            let text = if stop.load(Ordering::Acquire) {
+                message("submodule_stopping").to_string()
+            } else {
+                let total = submodules.selected.len();
+                let current = (submodules.reports.len() + 1).min(total);
+                t!("submodule_running", current = current, total = total).into_owned()
+            };
+            Some(progress_text(text, submodules.progress.as_ref()).into())
+        } else {
+            loading.then(|| message("git_loading"))
+        };
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(panel.overflow_y_scrollbar())
+            .child(panel_feedback(progress, None).px_4())
+    }
+
+    fn reload_sparse(&mut self, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree.clone().filter(|_| !self.sparse.writing) else {
+            return;
+        };
+        let view = &mut self.sparse;
+        view.checking = false;
+        let request = view.read.start();
+        let cancel = request.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { SparseState::read(&tree, Mode::OfflineBackgroundRead(&cancel)) });
+        cx.spawn(async move |this, cx| {
+            let state = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let view = &mut this.sparse;
+                if view.read.finish(&request) {
+                    let follow_actual = view
+                        .state
+                        .as_ref()
+                        .is_none_or(|old| old.directories() == &view.selected);
+                    view.set_state(state, follow_actual);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn review_sparse(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let view = &mut self.sparse;
+        if view.writing || view.read.pending() || view.load_error.is_some() {
+            return;
+        }
+        let Some(state) = view.state.clone() else {
+            return;
+        };
+        let change = match index {
+            0 => SparseChange::Directories(view.selected.clone()),
+            _ if state.can_disable() => SparseChange::Disable,
+            _ => return,
+        };
+        view.reports.clear();
+        view.checking = true;
+        let request = view.read.start();
+        let cancel = request.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { state.plan(change, Mode::OfflineBackgroundRead(&cancel)) });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                let view = &mut this.sparse;
+                if !view.read.finish(&request) {
+                    return;
+                }
+                view.checking = false;
+                match result {
+                    Ok(plan) if plan.blockers().is_empty() => {
+                        this.confirm_sparse(index, plan, w, cx);
+                    }
+                    Ok(plan) => view.report_blockers(plan.blockers()),
+                    Err(error) => {
+                        view.reports.push((Role::Alert, sparse_write_error(error)));
+                        this.reload_sparse(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_sparse(
+        &self,
+        index: usize,
+        plan: SparsePlan,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tree) = self.tree.clone() else {
+            return;
+        };
+        let mut scope = tree.root_path.display().to_string();
+        let action = match plan.change() {
+            SparseChange::Directories(paths) => {
+                scope.push_str(&format!("\n{}", message("sparse_root_ancestors")));
+                for path in paths {
+                    scope.push('\n');
+                    scope.push_str(&path.display().to_string());
+                }
+                "sparse_apply"
+            }
+            SparseChange::Disable => "sparse_disable",
+        };
+        if plan.migrates_config() {
+            scope.push_str(&format!("\n{}", message("sparse_migration")));
+        }
+        if plan.replaces_custom_rules() {
+            scope.push_str(&format!("\n{}", message("sparse_replace_custom")));
+        }
+        scope.push_str(&format!(
+            "\n{}",
+            t!(
+                "sparse_affected",
+                removed = plan.removed_count(),
+                restored = plan.restored_count()
+            )
+        ));
+        let owner = self.owner.clone();
+        let view = cx.entity().downgrade();
+        confirm_target(w, cx, message(action), scope.into(), move |w, cx| {
+            let valid = owner.upgrade().is_some_and(|owner| {
+                let workspace = owner.read(cx);
+                workspace.page == Page::RepositoryActions
+                    && workspace
+                        .actions
+                        .as_ref()
+                        .is_some_and(|actions| actions.entity_id() == view.entity_id())
+            });
+            if valid {
+                let _ = view.update(cx, |this, cx| this.run_sparse(tree, index, plan, w, cx));
+            }
+        });
+    }
+
+    fn run_sparse(
+        &mut self,
+        tree: Worktree,
+        index: usize,
+        plan: SparsePlan,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = &mut self.sparse;
+        if self.tree.as_ref() != Some(&tree)
+            || self.action != Action::Sparse
+            || view.writing
+            || matches!(plan.change(), SparseChange::Directories(dirs) if dirs != &view.selected)
+        {
+            view.reports.push((Role::Alert, message("repo_stale")));
+            cx.notify();
+            return;
+        }
+        view.read.cancel();
+        view.reports.clear();
+        view.writing = true;
+        let queue = self.refresh.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { plan.apply(true, &queue) });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                let view = &mut this.sparse;
+                view.writing = false;
+                let focus = match result {
+                    Ok(outcome) => {
+                        let success = outcome.result.is_ok();
+                        match outcome.result {
+                            Ok(()) => view.reports.push((Role::Status, message("sparse_saved"))),
+                            Err(SparseFailure::Blocked(blockers)) => {
+                                view.report_blockers(&blockers)
+                            }
+                            Err(error) => view.reports.push((Role::Alert, sparse_failure(error))),
+                        }
+                        view.set_state(outcome.state, success);
+                        if success && index == 1 { 0 } else { index }
+                    }
+                    Err(error) => {
+                        view.reports.push((Role::Alert, sparse_write_error(error)));
+                        this.reload_sparse(cx);
+                        index
+                    }
+                };
+                if let Some(folder) = this
+                    .owner
+                    .upgrade()
+                    .and_then(|owner| owner.read(cx).active_folder().cloned())
+                {
+                    folder.update(cx, |folder, cx| folder.refresh_sparse_files(&tree, w, cx));
+                }
+                let view = &this.sparse;
+                if view.action_focus[index].is_focused(w) {
+                    let target = if view.load_error.is_some() || view.read.pending() {
+                        view.reload_focus.clone()
+                    } else {
+                        view.action_focus[focus].clone()
+                    };
+                    w.on_next_frame(move |w, cx| target.focus(w, cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_sparse(&self, mut panel: Stateful<Div>, cx: &mut Context<Self>) -> Div {
+        let view = &self.sparse;
+        let loading = view.read.pending();
+        let unavailable = view.writing || loading || view.load_error.is_some();
+        panel = panel.child(heading("sparse-heading", "sparse_checkout"));
+        if let Some(state) = &view.state {
+            let mode = message(match state.mode() {
+                SparseMode::Disabled => "sparse_off",
+                SparseMode::Cone => "sparse_cone",
+                SparseMode::Custom => "sparse_custom",
+            });
+            panel = panel.child(submodule_feedback(
+                "sparse-mode",
+                Role::Status,
+                t!("sparse_current", mode = mode, count = state.retained())
+                    .into_owned()
+                    .into(),
+            ));
+            if let Some(source) = state.config_source() {
+                panel = panel.child(Label::new(
+                    t!("sparse_config_source", path = source.display()).into_owned(),
+                ));
+            }
+            match state.mode() {
+                SparseMode::Cone => {
+                    let scope = state
+                        .directories()
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !scope.is_empty() {
+                        panel = panel.child(Label::new(
+                            t!("sparse_current_dirs", dirs = scope).into_owned(),
+                        ));
+                    }
+                }
+                SparseMode::Custom => {
+                    let rules = state
+                        .rules()
+                        .map(|rules| String::from_utf8_lossy(rules).into_owned())
+                        .unwrap_or_else(|| message("sparse_missing_rules").to_string());
+                    panel = panel.child(Label::new(
+                        t!("sparse_current_rules", rules = rules).into_owned(),
+                    ));
+                }
+                SparseMode::Disabled => {}
+            }
+        }
+        let mut toolbar = Toolbar::new("sparse-actions")
+            .aria_label(message("sparse_checkout"))
+            .flex()
+            .flex_wrap()
+            .gap_2();
+        for (index, key) in ["sparse_preview", "sparse_review_disable"]
+            .into_iter()
+            .enumerate()
+        {
+            let disabled = unavailable
+                || view
+                    .state
+                    .as_ref()
+                    .is_none_or(|state| index == 1 && !state.can_disable());
+            toolbar = toolbar.child(
+                Button::new(key)
+                    .label(message(key))
+                    .track_focus(&view.action_focus[index])
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, w, cx| this.review_sparse(index, w, cx))),
+            );
+        }
+        panel = panel.child(
+            toolbar.child(
+                Button::new("reload-sparse")
+                    .label(message("refresh"))
+                    .track_focus(&view.reload_focus)
+                    .disabled(view.writing || loading)
+                    .on_click(cx.listener(|this, _, _, cx| this.reload_sparse(cx))),
+            ),
+        );
+        if let Some(error) = &view.load_error {
+            panel = panel.child(submodule_feedback(
+                "sparse-read-error",
+                Role::Alert,
+                error.clone().into(),
+            ));
+        }
+        let feedback =
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .children(
+                    view.reports
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (role, text))| {
+                            submodule_feedback(("sparse-result", index), *role, text.clone())
+                        }),
+                );
+        let mut directories = Vec::new();
+        if let Some(state) = &view.state {
+            panel = panel.child(Label::new(message("sparse_root_ancestors")));
+            let pages = state.choices().len().div_ceil(SPARSE_CHOICES_PER_PAGE);
+            if pages > 1 {
+                panel = panel.child(
+                    Pagination::new("sparse-directory-pages")
+                        .current_page(view.page)
+                        .total_pages(pages)
+                        .disabled(unavailable)
+                        .on_click(cx.listener(|this, page: &usize, _, cx| {
+                            this.sparse.page = *page;
+                            cx.notify();
+                        })),
+                );
+            }
+            let start = (view.page - 1) * SPARSE_CHOICES_PER_PAGE;
+            for (index, path) in state
+                .choices()
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(SPARSE_CHOICES_PER_PAGE)
+            {
+                let checked = view.selected.contains(path);
+                let path = path.clone();
+                directories.push(
+                    div()
+                        .id(("sparse-directory-row", index))
+                        .px_4()
+                        .pb_2()
+                        .track_focus(&view.directory_focus[index - start])
+                        .child(
+                            Checkbox::new(("sparse-directory", index))
+                                .label(path.display().to_string())
+                                .accessibility_label(
+                                    t!("sparse_select", path = path.display()).into_owned(),
+                                )
+                                .checked(checked)
+                                .disabled(unavailable)
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    if *checked {
+                                        this.sparse.selected.insert(path.clone());
+                                    } else {
+                                        this.sparse.selected.remove(&path);
+                                    }
+                                    this.sparse.reports.clear();
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+        }
+        let progress = if view.writing {
+            Some(message("sparse_applying"))
+        } else if view.checking {
+            Some(message("sparse_checking"))
+        } else {
+            loading.then(|| message("git_loading"))
+        };
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("sparse-scroll")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&view.scroll)
+                    .child(panel.flex_none())
+                    .child(feedback)
+                    .children(directories)
+                    .vertical_scrollbar(&view.scroll),
+            )
+            .child(panel_feedback(progress, None).px_4())
+    }
+}
+
+impl SparseView {
+    fn set_state(&mut self, result: Result<SparseState, GitError>, follow_actual: bool) {
+        match result {
+            Ok(state) => {
+                if follow_actual {
+                    self.selected = state.directories().clone();
+                }
+                self.selected.retain(|path| state.choices().contains(path));
+                self.page = self.page.min(
+                    state
+                        .choices()
+                        .len()
+                        .div_ceil(SPARSE_CHOICES_PER_PAGE)
+                        .max(1),
+                );
+                self.state = Some(Arc::new(state));
+                self.load_error = None;
+            }
+            Err(error) => {
+                self.state = None;
+                self.load_error = Some(diagnostic(&error));
+            }
+        }
+    }
+
+    fn report_blockers(&mut self, blockers: &[SparseBlocker]) {
+        self.reports.push((Role::Alert, message("sparse_blocked")));
+        self.reports.extend(blockers.iter().map(|blocker| {
+            let reason = message(match blocker.kind {
+                SparseBlockerKind::Directory => "sparse_bad_directory",
+                SparseBlockerKind::Modified => "sparse_modified",
+                SparseBlockerKind::Untracked => "sparse_untracked",
+                SparseBlockerKind::Ignored => "sparse_ignored",
+                SparseBlockerKind::Collision => "sparse_collision",
+                SparseBlockerKind::Unmerged => "sparse_unmerged",
+                SparseBlockerKind::Operation => "sparse_operation",
+                SparseBlockerKind::Config => "sparse_config_blocked",
+                SparseBlockerKind::Submodule => "sparse_submodule",
+            });
+            let detail = blocker.path().map_or(reason.clone(), |path| {
+                format!("{reason} · {}", path.display()).into()
+            });
+            (Role::Alert, detail)
+        }));
+        self.scroll.scroll_to_item(1);
+    }
+}
+
+fn sparse_failure(error: SparseFailure) -> SharedString {
+    match error {
+        SparseFailure::Confirmation => message("sparse_confirmation_required"),
+        SparseFailure::Blocked(_) => message("sparse_blocked"),
+        SparseFailure::Git(error) => diagnostic(&error).into(),
+        SparseFailure::Unverified => message("sparse_unverified"),
+        SparseFailure::SetCone(error) => {
+            format!("{}\n{}", message("sparse_cone_failed"), diagnostic(&error)).into()
+        }
+    }
+}
+
+fn sparse_write_error(error: WriteError) -> SharedString {
+    match error {
+        WriteError::Stale => message("repo_stale"),
+        WriteError::Git(error) => diagnostic(&error).into(),
+    }
+}
+
+fn submodule_action_key(action: SubmoduleAction) -> &'static str {
+    match action {
+        SubmoduleAction::Init => "submodule_init",
+        SubmoduleAction::Sync => "submodule_sync",
+        SubmoduleAction::Update => "submodule_update",
+    }
+}
+
+fn submodule_feedback(id: impl Into<ElementId>, role: Role, detail: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(detail.clone())
+        .min_w_0()
+        .child(Label::new(detail))
+}
+
+fn module_address(row: &Submodule, action: SubmoduleAction) -> String {
+    let address = row
+        .address(action)
+        .unwrap_or_else(|| message("submodule_unavailable").to_string());
+    t!("submodule_address", address = address).into_owned()
+}
+
+fn module_recorded(row: &Submodule) -> String {
+    let recorded = if row.conflicted {
+        message("submodule_conflict").to_string()
+    } else {
+        row.recorded
+            .clone()
+            .unwrap_or_else(|| message("submodule_unavailable").to_string())
+    };
+    t!("submodule_recorded", commit = recorded).into_owned()
+}
+
+fn module_state(row: &Submodule) -> String {
+    let initialized = message(if row.initialized {
+        "submodule_initialized"
+    } else {
+        "submodule_uninitialized"
+    });
+    let checkout = if let Some(head) = &row.head {
+        let branch = row
+            .branch
+            .as_deref()
+            .and_then(local_reference_name)
+            .map(|branch| branch.to_string_lossy().into_owned())
+            .unwrap_or_else(|| message("detached").to_string());
+        t!("submodule_checkout", commit = head, branch = branch).into_owned()
+    } else {
+        message("submodule_no_checkout").to_string()
+    };
+    format!("{initialized} · {checkout}")
+}
+
+fn submodule_report(result: &SubmoduleResult, action: SubmoduleAction) -> (Role, SharedString) {
+    let (role, label) = match &result.outcome {
+        SubmoduleOutcome::Completed => (Role::Status, message("submodule_completed").to_string()),
+        SubmoduleOutcome::Stopped => (Role::Status, message("submodule_stopped").to_string()),
+        SubmoduleOutcome::Failed(error) => {
+            let reason = match error {
+                SubmoduleError::Stale => "repo_stale",
+                SubmoduleError::Conflict => "submodule_conflict",
+                SubmoduleError::MissingGitlink => "submodule_no_gitlink",
+                SubmoduleError::MissingAddress => "submodule_no_address",
+                SubmoduleError::NotInitialized => "submodule_init_required",
+                SubmoduleError::UnsafePath => "submodule_path_unsafe",
+                SubmoduleError::Dirty => "submodule_dirty",
+                SubmoduleError::Unreferenced => "submodule_unreferenced",
+                SubmoduleError::Busy => "submodule_busy",
+                SubmoduleError::Unexpected => "submodule_unexpected",
+                SubmoduleError::Git(error) => {
+                    return (
+                        Role::Alert,
+                        submodule_details(result, action, &diagnostic(error)),
+                    );
+                }
+            };
+            (Role::Alert, message(reason).to_string())
+        }
+    };
+    (role, submodule_details(result, action, &label))
+}
+
+fn submodule_details(
+    result: &SubmoduleResult,
+    action: SubmoduleAction,
+    label: &str,
+) -> SharedString {
+    let mut detail = format!(
+        "{} · {} · {label}",
+        result.path.display(),
+        message(submodule_action_key(action))
+    );
+    if let Some(row) = &result.actual {
+        detail.push_str(&format!("\n{}", module_state(row)));
+        if action != SubmoduleAction::Update {
+            detail.push_str(&format!("\n{}", module_address(row, SubmoduleAction::Init)));
+            if action == SubmoduleAction::Sync && row.head.is_some() {
+                detail.push_str(&format!(
+                    "\n{}",
+                    module_address(row, SubmoduleAction::Update)
+                ));
+            }
+        }
+    }
+    detail.into()
+}
+
+fn progress_text(status: String, progress: Option<&Progress>) -> String {
+    let Some(progress) = progress else {
+        return status;
+    };
+    let stage = message(match progress.stage {
+        "Enumerating objects" => "repo_enumerating",
+        "Counting objects" => "repo_counting",
+        "Compressing objects" => "repo_compressing",
+        "Writing objects" => "repo_writing",
+        "Receiving objects" => "repo_receiving",
+        "Resolving deltas" => "repo_resolving",
+        "Updating files" => "repo_updating_files",
+        "Checking out files" => "repo_checkout",
+        "Filtering content" => "repo_filtering",
+        "Checking connectivity" => "repo_connectivity",
+        "Finding sources" => "repo_sources",
+        _ => "repo_updating_refs",
+    });
+    match progress.percent {
+        Some(pct) => format!("{status} {stage} {pct}%"),
+        None => format!("{status} {stage}"),
+    }
 }
 
 pub(super) fn diagnostic(error: &GitError) -> String {
@@ -709,6 +1736,9 @@ impl Render for RepositoryActions {
             choices = choices.child(
                 Button::new(action.key())
                     .label(message(action.key()))
+                    .when(action == Action::Sparse, |button| {
+                        button.track_focus(&self.sparse.entry_focus)
+                    })
                     .selected(self.action == action)
                     .toggled(self.action == action)
                     .disabled(locked)
@@ -716,6 +1746,12 @@ impl Render for RepositoryActions {
             );
         }
         panel = panel.child(choices);
+        if self.action == Action::Submodules {
+            return self.render_submodules(panel, cx);
+        }
+        if self.action == Action::Sparse {
+            return self.render_sparse(panel, cx);
+        }
         let confirming = matches!(self.status, Status::Confirm);
         for (index, (&key, field)) in self.action.fields().iter().zip(&self.fields).enumerate() {
             let address = matches!(key, "repo_source" | "repo_address");
@@ -959,28 +1995,7 @@ impl Render for RepositoryActions {
             Status::PickerFailed => message("picker_failed").to_string(),
             Status::Running(progress) => {
                 let status = t!("repo_running", action = message(self.action.key())).into_owned();
-                if let Some(progress) = progress {
-                    let stage = message(match progress.stage {
-                        "Enumerating objects" => "repo_enumerating",
-                        "Counting objects" => "repo_counting",
-                        "Compressing objects" => "repo_compressing",
-                        "Writing objects" => "repo_writing",
-                        "Receiving objects" => "repo_receiving",
-                        "Resolving deltas" => "repo_resolving",
-                        "Updating files" => "repo_updating_files",
-                        "Checking out files" => "repo_checkout",
-                        "Filtering content" => "repo_filtering",
-                        "Checking connectivity" => "repo_connectivity",
-                        "Finding sources" => "repo_sources",
-                        _ => "repo_updating_refs",
-                    });
-                    match progress.percent {
-                        Some(pct) => format!("{status} {stage} {pct}%"),
-                        None => format!("{status} {stage}"),
-                    }
-                } else {
-                    status
-                }
+                progress_text(status, progress.as_ref())
             }
             Status::Done => t!("repo_complete", action = message(self.action.key())).into_owned(),
             Status::Failed(error) => {

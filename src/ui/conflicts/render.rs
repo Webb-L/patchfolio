@@ -11,6 +11,7 @@ use gpui_kit::component::{
     form::Field,
     group_box::GroupBox,
     input::{Editor, Input},
+    label::Label,
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     tab::{Tab, TabBar},
@@ -82,12 +83,18 @@ impl Render for OperationsView {
             .on_click(cx.listener(|view, _, w, cx| view.reload(w, cx)));
         if let Some(state) = &self.state {
             let recovering = state.operation.is_some() || !state.conflicts.is_empty();
-            body = body.child(if recovering {
-                self.recovery(state, compact, refresh, cx)
-                    .into_any_element()
+            body = if let Some(session) = &state.bisect {
+                if recovering {
+                    body.child(self.recovery(state, compact, refresh, cx))
+                        .child(self.bisect_session_panel(session, None, cx))
+                } else {
+                    body.child(self.bisect_session_panel(session, Some(refresh), cx))
+                }
+            } else if recovering {
+                body.child(self.recovery(state, compact, refresh, cx))
             } else {
-                self.start_form(refresh, cx).into_any_element()
-            });
+                body.child(self.start_form(refresh, cx))
+            };
         } else {
             body = body.child(div().flex().child(refresh));
         }
@@ -204,7 +211,7 @@ impl OperationsView {
             .flex_wrap()
             .gap_2();
         for action in HistoryAction::ACTIONS {
-            let selected = self.action.key() == action.key();
+            let selected = !self.show_bisect && self.action.key() == action.key();
             choices = choices.child(
                 Button::new(action.key())
                     .small()
@@ -213,14 +220,54 @@ impl OperationsView {
                     .label(message(action.key()))
                     .disabled(busy || editing_plan)
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if view.action.key() != action.key() {
+                        if view.show_bisect || view.action.key() != action.key() {
                             view.action = action;
+                            view.show_bisect = false;
                             view.plan = None;
                             view.notice = None;
                             cx.notify();
                         }
                     })),
             );
+        }
+        choices = choices.child(
+            Button::new("git-bisect-choice")
+                .small()
+                .selected(self.show_bisect)
+                .toggled(self.show_bisect)
+                .label(message("git_bisect"))
+                .disabled(busy || editing_plan)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.show_bisect = true;
+                    view.notice = None;
+                    cx.notify();
+                })),
+        );
+        if self.show_bisect {
+            return div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(choices)
+                .child(field("git_bisect_good_input", &self.bisect_good, busy))
+                .child(field("git_bisect_bad_input", &self.bisect_bad, busy))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            Button::new("git-bisect-start")
+                                .primary()
+                                .label(message("git_bisect_start"))
+                                .disabled(unavailable)
+                                .on_click(
+                                    cx.listener(|view, _, w, cx| view.plan_bisect(None, w, cx)),
+                                ),
+                        )
+                        .child(refresh),
+                );
         }
         let target = if matches!(
             self.action,
@@ -293,6 +340,118 @@ impl OperationsView {
             );
         }
         form
+    }
+
+    fn bisect_session_panel(
+        &self,
+        session: &BisectSession,
+        refresh: Option<Button>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let unavailable = self.running() || self.loading.is_some() || self.load_error.is_some();
+        let blocked = refresh.is_none();
+        let action_disabled = unavailable || blocked;
+        let can_mark = matches!(session.phase, BisectPhase::Testing(_));
+        let origin = match &session.origin {
+            BisectOrigin::Branch(branch) => branch.to_string_lossy().into_owned(),
+            BisectOrigin::Detached(id) => origin_label(None, Some(id)),
+        };
+        let mut panel = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(heading("git-bisect-heading", "git_bisect"))
+            .child(Label::new(
+                t!("git_bisect_origin", origin = origin).into_owned(),
+            ));
+        let (label, candidates): (String, &[String]) = match &session.phase {
+            BisectPhase::Waiting => (message("git_bisect_waiting").to_string(), &[]),
+            BisectPhase::Testing(id) => (t!("git_bisect_current", id = id).into_owned(), &[]),
+            BisectPhase::FirstBad(id) => (t!("git_bisect_first_bad", id = id).into_owned(), &[]),
+            BisectPhase::Ambiguous(ids) => (message("git_bisect_ambiguous").to_string(), ids),
+            BisectPhase::Interrupted => (message("git_bisect_interrupted").to_string(), &[]),
+        };
+        panel = panel.child(status("git-bisect-state", label, false));
+        if !can_mark {
+            panel = panel.child(Label::new(
+                t!("git_bisect_session_head", id = session.current).into_owned(),
+            ));
+        }
+        for (index, id) in candidates.iter().enumerate() {
+            panel = panel.child(
+                div()
+                    .id(("git-bisect-possible-first-bad", index))
+                    .role(Role::Group)
+                    .aria_label(id.clone())
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(id.clone()),
+            );
+        }
+        if let Some(bad) = &session.bad {
+            panel = panel.child(Label::new(
+                t!("git_bisect_boundary_bad", id = bad).into_owned(),
+            ));
+        }
+        for good in &session.good {
+            panel = panel.child(
+                Label::new(t!("git_bisect_boundary_good", id = good).into_owned())
+                    .id(format!("git-bisect-good-{good}")),
+            );
+        }
+        for skipped in &session.skipped {
+            panel = panel.child(
+                Label::new(t!("git_bisect_skipped", id = skipped).into_owned())
+                    .id(format!("git-bisect-skipped-{skipped}")),
+            );
+        }
+        let mut actions = Toolbar::new("git-bisect-actions")
+            .aria_label(message("git_bisect"))
+            .flex()
+            .flex_wrap()
+            .gap_2();
+        if session.writable() {
+            for action in [
+                BisectAction::Good,
+                BisectAction::Bad,
+                BisectAction::Skip,
+                BisectAction::Reset,
+            ] {
+                let key = bisect_action_key(session, action);
+                if action != BisectAction::Reset && !can_mark {
+                    continue;
+                }
+                actions =
+                    actions.child(
+                        Button::new(key)
+                            .label(message(key))
+                            .disabled(action_disabled)
+                            .on_click(cx.listener(move |view, _, w, cx| {
+                                view.plan_bisect(Some(action), w, cx)
+                            })),
+                    );
+            }
+        } else {
+            let text = if session.no_checkout {
+                message("git_bisect_no_checkout").to_string()
+            } else {
+                t!(
+                    "git_bisect_custom_terms",
+                    good = session.terms.0,
+                    bad = session.terms.1
+                )
+                .into_owned()
+            };
+            panel = panel.child(status("git-bisect-read-only", text, false));
+        }
+        if blocked {
+            panel = panel.child(status(
+                "git-bisect-other-operation",
+                message("git_resolve_before_start").to_string(),
+                false,
+            ));
+        }
+        panel.child(actions.when_some(refresh, |actions, refresh| actions.child(refresh)))
     }
 
     fn rebase_editor(
@@ -1020,6 +1179,28 @@ fn write_error(error: &WriteError) -> String {
             }
             "the operation would overwrite an untracked or ignored path" => {
                 message("git_untracked_risk").to_string()
+            }
+            "bisect requires an existing HEAD commit" => {
+                message("git_bisect_needs_head").to_string()
+            }
+            "the bisect boundaries are reversed or identical" => {
+                message("git_bisect_bad_boundaries").to_string()
+            }
+            "the bisect starting branch is unavailable" => {
+                message("git_bisect_origin_unavailable").to_string()
+            }
+            "the bisect starting branch is in use by another worktree" => {
+                message("git_bisect_origin_in_use").to_string()
+            }
+            "a branch name can shadow a bisect commit ID" => {
+                message("git_bisect_shadowed_commit").to_string()
+            }
+            "preserve your tracked or staged edits before changing the bisect checkout" => {
+                message("git_bisect_keep_edits").to_string()
+            }
+            "this bisect session is read-only" => message("git_bisect_read_only").to_string(),
+            "there is no active bisect candidate to mark" => {
+                message("git_bisect_interrupted").to_string()
             }
             _ => format!("{}\n{error}", message("repo_git_failed")),
         },

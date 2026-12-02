@@ -16,7 +16,9 @@ use super::repository::{
 };
 use super::{GitError, Mode, Progress, git_command, invoke, pipe, run};
 
+mod bisect;
 mod conflicts;
+pub use bisect::{BisectAction, BisectOrigin, BisectPhase, BisectSession, PreparedBisect};
 pub use conflicts::{Conflict, ConflictFile, ConflictReview, MergeResult};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,6 +124,7 @@ pub enum OperationKind {
     CherryPick,
     Revert,
     ApplyMailbox,
+    Bisect,
     Unknown,
 }
 
@@ -150,7 +153,7 @@ impl Operation {
     }
 
     pub fn can_abort(self) -> bool {
-        self.kind != OperationKind::Unknown
+        !matches!(self.kind, OperationKind::Bisect | OperationKind::Unknown)
     }
 }
 
@@ -285,7 +288,15 @@ impl Worktree {
     pub fn operation(&self) -> Result<Option<Operation>, GitError> {
         let state = pending(self)?;
         let index = git(self, &["ls-files", "--unmerged", "-z"])?;
-        operation(self, state, conflict_count(&index))
+        let conflicts = conflict_count(&index);
+        if state.is_none() && conflicts == 0 && bisect::active(self)? {
+            return Ok(Some(Operation {
+                kind: OperationKind::Bisect,
+                progress: None,
+                conflicts,
+            }));
+        }
+        operation(self, state, conflicts)
     }
 
     pub fn prepare_operation(
@@ -293,7 +304,7 @@ impl Worktree {
         request: OperationRequest,
     ) -> Result<PreparedOperation, GitError> {
         let snapshot = Snapshot::read(self)?;
-        if snapshot.pending.is_some() || conflict_count(&snapshot.index) != 0 {
+        if snapshot.pending.is_some() || snapshot.bisect || conflict_count(&snapshot.index) != 0 {
             return Err(input("finish or abort the current Git operation first"));
         }
         let (flags, target, mainline): (&[_], _, _) = match &request {
@@ -497,7 +508,7 @@ impl Pending {
 }
 
 pub(super) fn operation_in_progress(tree: &Worktree) -> Result<bool, GitError> {
-    Ok(pending(tree)?.is_some())
+    Ok(pending(tree)?.is_some() || bisect::active(tree)?)
 }
 
 fn pending(tree: &Worktree) -> Result<Option<Pending>, GitError> {
@@ -591,6 +602,7 @@ struct Snapshot {
     index: Vec<u8>,
     changes: Vec<u64>,
     pending: Option<Pending>,
+    bisect: bool,
     recovery: BTreeMap<&'static str, Vec<u8>>,
 }
 
@@ -613,19 +625,7 @@ impl Snapshot {
 
     fn read(tree: &Worktree) -> Result<Self, GitError> {
         let pending = pending(tree)?;
-        let status = git(
-            tree,
-            &[
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--branch",
-                "--no-ahead-behind",
-                "--no-renames",
-                "--untracked-files=no",
-                "--ignore-submodules=none",
-            ],
-        )?;
+        let status = tracked_status(tree)?;
         let index = git(tree, &["ls-files", "--stage", "-v", "-z"])?;
         let mut changes = vec![worktree_digest(tree, "--ours")?];
         if conflict_count(&index) != 0 {
@@ -641,9 +641,26 @@ impl Snapshot {
             index,
             changes,
             pending,
+            bisect: bisect::active(tree)?,
             recovery,
         })
     }
+}
+
+fn tracked_status(tree: &Worktree) -> Result<Vec<u8>, GitError> {
+    git(
+        tree,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--no-ahead-behind",
+            "--no-renames",
+            "--untracked-files=no",
+            "--ignore-submodules=none",
+        ],
+    )
 }
 
 fn recovery_metadata(
@@ -864,6 +881,13 @@ fn resolve_commit(tree: &Worktree, target: &OsStr) -> Result<String, GitError> {
 }
 
 fn protect_untracked(tree: &Worktree, target: &str, write: &WorktreeWrite) -> Result<(), GitError> {
+    protect_untracked_paths(tree, || write.paths(tree, target))
+}
+
+fn protect_untracked_paths(
+    tree: &Worktree,
+    write_paths: impl FnOnce() -> Result<Vec<u8>, GitError>,
+) -> Result<(), GitError> {
     // Git can replace ignored entries as part of a checkout or a merge.
     let untracked = git(tree, &["ls-files", "--others", "-z"])?;
     if untracked.is_empty() {
@@ -896,9 +920,7 @@ fn protect_untracked(tree: &Worktree, target: &str, write: &WorktreeWrite) -> Re
             .collect::<io::Result<Vec<_>>>()
     };
     let untracked = paths(untracked)?;
-    let target = paths(write.paths(tree, target)?)?
-        .into_iter()
-        .collect::<BTreeSet<_>>();
+    let target = paths(write_paths()?)?.into_iter().collect::<BTreeSet<_>>();
     let target_and_parents = target
         .iter()
         .flat_map(|path| path.ancestors())

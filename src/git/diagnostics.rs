@@ -87,6 +87,7 @@ fn diagnostic(line: &str) -> String {
         "index.lock",
         "is not a valid ref",
         "cannot lock ref",
+        "skipping maintenance",
         "nothing to commit",
         "non-fast-forward",
         "fetch first",

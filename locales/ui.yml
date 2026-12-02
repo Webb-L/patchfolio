@@ -1755,3 +1755,636 @@ files_md_split:
 files_md_strike:
   en: "Strikethrough"
   zh-CN: "删除线"
+range_diff:
+  en: Compare commit series
+  zh-CN: 提交序列对比
+range_diff_old_base:
+  en: Old base
+  zh-CN: 旧序列基准
+range_diff_old_tip:
+  en: Old tip
+  zh-CN: 旧序列末端
+range_diff_new_base:
+  en: New base
+  zh-CN: 新序列基准
+range_diff_new_tip:
+  en: New tip
+  zh-CN: 新序列末端
+range_diff_missing_value:
+  en: "Enter a commit or reference for %{endpoint}."
+  zh-CN: "请为「%{endpoint}」填写提交或引用。"
+range_diff_loading:
+  en: Reading commit series…
+  zh-CN: 正在读取提交序列…
+range_diff_error:
+  en: Could not read the comparison
+  zh-CN: 无法读取提交序列对比
+range_diff_count:
+  en: "%{count} rows in the comparison"
+  zh-CN: "对比结果共 %{count} 行"
+range_diff_results:
+  en: Commit pairs
+  zh-CN: 提交配对
+range_diff_omitted_merges:
+  en: "Merge commits omitted · Old series %{old} · New series %{new}"
+  zh-CN: "已略过合并提交 · 旧序列 %{old} 个 · 新序列 %{new} 个"
+range_diff_unchanged:
+  en: Unchanged
+  zh-CN: 未变
+range_diff_modified:
+  en: Modified
+  zh-CN: 修改
+range_diff_old_only:
+  en: Old only
+  zh-CN: 仅旧序列
+range_diff_new_only:
+  en: New only
+  zh-CN: 仅新序列
+range_diff_open_old:
+  en: Open old commit
+  zh-CN: 查看旧提交
+range_diff_open_new:
+  en: Open new commit
+  zh-CN: 查看新提交
+range_diff_patch:
+  en: Patch changes
+  zh-CN: 补丁差异
+submodules:
+  en: Submodules
+  zh-CN: 子模块
+submodule_init:
+  en: Initialize
+  zh-CN: 初始化
+submodule_sync:
+  en: Sync addresses
+  zh-CN: 同步地址
+submodule_update:
+  en: Update to recorded commit
+  zh-CN: 更新到记录版本
+submodule_empty:
+  en: This worktree declares no direct submodules.
+  zh-CN: 当前工作树没有直接声明的子模块。
+submodule_select:
+  en: "Select submodule %{path}"
+  zh-CN: "选择子模块 %{path}"
+submodule_address:
+  en: "Effective address · %{address}"
+  zh-CN: "有效地址 · %{address}"
+submodule_recorded:
+  en: "Index commit · %{commit}"
+  zh-CN: "索引提交 · %{commit}"
+submodule_checkout:
+  en: "Checked out · %{commit} · %{branch}"
+  zh-CN: "实际检出 · %{commit} · %{branch}"
+submodule_no_checkout:
+  en: No checkout
+  zh-CN: 尚未检出
+submodule_initialized:
+  en: Initialized
+  zh-CN: 已初始化
+submodule_uninitialized:
+  en: Uninitialized
+  zh-CN: 未初始化
+submodule_unavailable:
+  en: Unavailable
+  zh-CN: 不可用
+submodule_conflict:
+  en: Resolve the conflicted submodule entry in the parent index first.
+  zh-CN: 请先解决父索引中的子模块条目冲突。
+submodule_no_gitlink:
+  en: The parent index has no recorded submodule commit for this path.
+  zh-CN: 父索引中没有此路径对应的子模块提交。
+submodule_init_required:
+  en: Initialize this submodule first.
+  zh-CN: 请先初始化此子模块。
+submodule_path_unsafe:
+  en: The submodule path is unsafe or ambiguous.
+  zh-CN: 子模块路径不安全或存在重复声明。
+submodule_dirty:
+  en: Save local files and finish active Git operations before updating this submodule.
+  zh-CN: 请保存本地文件并结束进行中的 Git 操作，再更新此子模块。
+submodule_unreferenced:
+  en: Create a branch or tag at the current commit before updating to keep it reachable.
+  zh-CN: 请先在当前提交创建分支或标签，再执行更新，以保留对此提交的引用。
+submodule_busy:
+  en: The parent or child repository is busy. Wait for the active Git operation to finish and retry.
+  zh-CN: 父仓库或子仓库正忙。请等待当前 Git 操作结束后重试。
+submodule_unexpected:
+  en: Git did not reach the confirmed state. Review the actual state and refresh before retrying.
+  zh-CN: Git 未达到确认的状态。请查看实际结果并刷新后重试。
+submodule_completed:
+  en: Completed
+  zh-CN: 已完成
+submodule_stop:
+  en: Stop after current submodule
+  zh-CN: 完成当前项后停止
+submodule_stopping:
+  en: Stopping after the current submodule finishes…
+  zh-CN: 正在等待当前子模块完成后停止…
+submodule_stopped:
+  en: Skipped after stop was requested
+  zh-CN: 已请求停止，跳过此项
+submodule_running:
+  en: "Processing submodule %{current} of %{total}…"
+  zh-CN: "正在处理第 %{current} 项，共 %{total} 项…"
+git_bisect:
+  en: Bisect
+  zh-CN: 二分定位
+git_bisect_start:
+  en: Start bisect
+  zh-CN: 开始二分
+git_bisect_good_input:
+  en: Known good reference or commit
+  zh-CN: 已知正常的引用或提交
+git_bisect_bad_input:
+  en: Known bad reference or commit
+  zh-CN: 已知异常的引用或提交
+git_bisect_boundaries_required:
+  en: Enter both a known good and a known bad revision.
+  zh-CN: 请填写已知正常和异常的版本。
+git_bisect_boundary_good:
+  en: "Known good  %{id}"
+  zh-CN: "已知正常  %{id}"
+git_bisect_boundary_bad:
+  en: "Known bad  %{id}"
+  zh-CN: "已知异常  %{id}"
+git_bisect_skipped:
+  en: "Skipped  %{id}"
+  zh-CN: "已跳过  %{id}"
+git_bisect_confirm_scope:
+  en: "Repository  %{repo}\nWorktree  %{path}\nSession starting point  %{origin}\nTarget  %{target}"
+  zh-CN: "仓库  %{repo}\n工作树  %{path}\n会话起点  %{origin}\n目标  %{target}"
+git_bisect_origin:
+  en: "Session starting point  %{origin}"
+  zh-CN: "会话起点  %{origin}"
+git_bisect_waiting:
+  en: Set the missing good or bad boundary in the terminal to begin testing candidates.
+  zh-CN: 请在终端补齐正常或异常边界，开始测试候选提交。
+git_bisect_current:
+  en: "Candidate to test  %{id}"
+  zh-CN: "待测试候选  %{id}"
+git_bisect_session_head:
+  en: "Current session commit  %{id}"
+  zh-CN: "当前会话提交  %{id}"
+git_bisect_first_bad:
+  en: "First bad commit  %{id}"
+  zh-CN: "首个异常提交  %{id}"
+git_bisect_ambiguous:
+  en: Skipped tests left these possible first bad commits.
+  zh-CN: 因跳过部分测试，以下提交均可能是首个异常提交。
+git_bisect_interrupted:
+  en: The expected candidate is unavailable. Inspect the session in the terminal or cancel it to restore the starting point.
+  zh-CN: 当前无法测试预期候选。可在终端检查会话，或取消二分以恢复起点。
+git_bisect_mark_good:
+  en: Mark good
+  zh-CN: 标记正常
+git_bisect_mark_bad:
+  en: Mark bad
+  zh-CN: 标记异常
+git_bisect_skip:
+  en: Skip candidate
+  zh-CN: 跳过候选
+git_bisect_finish:
+  en: Finish and restore
+  zh-CN: 结束并恢复
+git_bisect_cancel:
+  en: Cancel bisect and restore
+  zh-CN: 取消二分并恢复
+git_bisect_no_checkout:
+  en: This session uses no-checkout mode. Continue or end it in the terminal.
+  zh-CN: 此会话使用不检出模式。请在终端继续或结束。
+git_bisect_custom_terms:
+  en: "This session uses custom terms (%{good} / %{bad}). Continue or end it in the terminal."
+  zh-CN: "此会话使用自定义术语（%{good} / %{bad}）。请在终端继续或结束。"
+git_bisect_needs_head:
+  en: Create a commit before starting bisect.
+  zh-CN: 请先创建提交，再开始二分。
+git_bisect_bad_boundaries:
+  en: Select different boundaries. The bad commit must not precede the good commit.
+  zh-CN: 请选择不同的边界。异常提交不能早于正常提交。
+git_bisect_origin_unavailable:
+  en: The starting branch is unavailable. Restore the branch before retrying.
+  zh-CN: 起始分支不可用。请恢复该分支后重试。
+git_bisect_origin_in_use:
+  en: Another worktree is using the starting branch. Release it there and retry.
+  zh-CN: 另一个工作树正在使用起始分支。请在该工作树释放分支后重试。
+git_bisect_shadowed_commit:
+  en: A branch name looks like a full commit ID. Rename it before retrying.
+  zh-CN: 有一个分支名与完整提交 ID 格式相同。请重命名该分支后重试。
+git_bisect_keep_edits:
+  en: Set aside any tracked or staged edits before changing the bisect checkout.
+  zh-CN: 请先妥善保存已跟踪文件或暂存区的改动，再切换二分检出。
+git_bisect_read_only:
+  en: Continue or end this read-only bisect session in the terminal.
+  zh-CN: 请在终端继续或结束此只读二分会话。
+submodule_no_address:
+  en: Set a URL in .gitmodules before continuing.
+  zh-CN: 请在 .gitmodules 中设置 URL 后继续。
+notes:
+  en: Git Notes
+  zh-CN: Git 备注
+notes_draft:
+  en: Note draft
+  zh-CN: 备注草稿
+notes_latest:
+  en: Latest note in Git
+  zh-CN: Git 中的最新备注
+notes_save:
+  en: Save note
+  zh-CN: 保存备注
+notes_delete:
+  en: Delete note
+  zh-CN: 删除备注
+notes_rebase_draft:
+  en: Use latest as the edit base
+  zh-CN: 以最新备注为编辑基准
+notes_reading:
+  en: Reading the note…
+  zh-CN: 正在读取备注…
+notes_writing:
+  en: Updating the note…
+  zh-CN: 正在更新备注…
+notes_saved:
+  en: Note saved.
+  zh-CN: 备注已保存。
+notes_deleted:
+  en: Note deleted.
+  zh-CN: 备注已删除。
+notes_missing:
+  en: This commit has no note in this reference.
+  zh-CN: 此提交在当前引用中没有备注。
+notes_empty:
+  en: The saved note is empty.
+  zh-CN: 已保存的备注为空。
+notes_conflict:
+  en: Notes changed outside this editor. Compare the latest version with your draft before saving again.
+  zh-CN: 备注已在此编辑器之外变更。请对照最新版本与草稿，再决定是否保存。
+notes_invalid_ref:
+  en: Read-only. Git Notes requires a valid reference under refs/notes/.
+  zh-CN: 此状态为只读。Git 备注需要 refs/notes/ 下的有效引用。
+notes_symbolic_ref:
+  en: Read-only. The Notes reference is symbolic.
+  zh-CN: 此状态为只读。备注引用是符号引用。
+notes_non_commit_ref:
+  en: Read-only. The Notes reference does not point directly to a commit.
+  zh-CN: 此状态为只读。备注引用未直接指向提交。
+notes_non_text:
+  en: Read-only. The existing note is not UTF-8 text.
+  zh-CN: 此状态为只读。现有备注无法作为 UTF-8 文本编辑。
+notes_read_failed:
+  en: Could not read the note
+  zh-CN: 无法读取备注
+notes_write_failed:
+  en: Could not update the note
+  zh-CN: 无法更新备注
+sparse_checkout:
+  en: "Sparse checkout"
+  zh-CN: "稀疏检出"
+sparse_preview:
+  en: "Review directory scope"
+  zh-CN: "预览目录范围"
+sparse_apply:
+  en: "Apply directory scope"
+  zh-CN: "应用目录范围"
+sparse_review_disable:
+  en: "Review full checkout"
+  zh-CN: "预览完整检出"
+sparse_disable:
+  en: "Disable sparse checkout"
+  zh-CN: "关闭稀疏检出"
+sparse_off:
+  en: "Disabled"
+  zh-CN: "已关闭"
+sparse_cone:
+  en: "Directory selection (cone)"
+  zh-CN: "目录选择（cone）"
+sparse_custom:
+  en: "Custom rules"
+  zh-CN: "自定义规则"
+sparse_current:
+  en: "%{mode} · %{count} tracked index entries retained"
+  zh-CN: "%{mode} · 当前索引保留 %{count} 条跟踪记录"
+sparse_config_source:
+  en: "Configuration source · %{path}"
+  zh-CN: "配置来源 · %{path}"
+sparse_current_dirs:
+  en: "Effective directories\n%{dirs}"
+  zh-CN: "生效目录\n%{dirs}"
+sparse_current_rules:
+  en: "Current rules\n%{rules}"
+  zh-CN: "当前规则\n%{rules}"
+sparse_missing_rules:
+  en: "The sparse rule file is missing."
+  zh-CN: "稀疏规则文件缺失。"
+sparse_root_ancestors:
+  en: "Keep root files, files directly in ancestor directories, and everything inside the selected directories."
+  zh-CN: "保留根目录文件、祖先目录的直属文件，以及所选目录内的全部内容。"
+sparse_select:
+  en: "Keep directory %{path}"
+  zh-CN: "保留目录 %{path}"
+sparse_migration:
+  en: "Enable worktree-specific Git configuration for this repository. The current scope will be stored in this worktree's configuration. Other worktrees keep their current settings."
+  zh-CN: "为此仓库启用 Git 工作树专属配置。当前范围将写入此工作树的配置，其他工作树保留原有设置。"
+sparse_replace_custom:
+  en: "This operation replaces the scope defined by your current custom rules."
+  zh-CN: "此操作会替换当前自定义规则所定义的范围。"
+sparse_affected:
+  en: "Tracked paths to remove from disk: %{removed}. Tracked paths to restore: %{restored}."
+  zh-CN: "将从磁盘移除 %{removed} 条已跟踪路径，恢复 %{restored} 条已跟踪路径。"
+sparse_checking:
+  en: "Checking sparse checkout and local files…"
+  zh-CN: "正在检查稀疏检出与本地文件…"
+sparse_applying:
+  en: "Applying sparse checkout and checking the resulting scope…"
+  zh-CN: "正在应用稀疏检出并核对实际范围…"
+sparse_saved:
+  en: "Sparse checkout updated."
+  zh-CN: "稀疏检出已更新。"
+sparse_blocked:
+  en: "The working tree was preserved. Resolve the listed blockers and review the scope again."
+  zh-CN: "工作树内容已保留。处理以下阻塞项后可重新预览范围。"
+sparse_bad_directory:
+  en: "Git cannot represent this selection as a tracked directory rule"
+  zh-CN: "Git 无法将此选择表示为已跟踪的目录规则"
+sparse_modified:
+  en: "Local modification"
+  zh-CN: "本地改动"
+sparse_untracked:
+  en: "Untracked path"
+  zh-CN: "未跟踪路径"
+sparse_ignored:
+  en: "Ignored path"
+  zh-CN: "忽略路径"
+sparse_collision:
+  en: "A local path obstructs restoration"
+  zh-CN: "本地同名路径会阻碍恢复"
+sparse_unmerged:
+  en: "Unmerged index entry"
+  zh-CN: "索引存在未合并项"
+sparse_operation:
+  en: "Finish the current Git operation before changing the scope."
+  zh-CN: "请先完成当前 Git 操作，再调整范围。"
+sparse_config_blocked:
+  en: "Git configuration cannot be changed while preserving worktree isolation"
+  zh-CN: "当前 Git 配置无法在保留工作树隔离的前提下变更"
+sparse_submodule:
+  en: "Checked-out submodule in the removal scope"
+  zh-CN: "移除范围内有已检出的子模块"
+sparse_confirmation_required:
+  en: "Review and confirm the configuration change first."
+  zh-CN: "请先预览并确认配置变更。"
+sparse_unverified:
+  en: "Git returned a different scope than requested. Review the actual state and try again."
+  zh-CN: "Git 返回的范围与预览不同。请核对实际状态后重试。"
+sparse_cone_failed:
+  en: "The selected scope has been applied as custom rules. Review the current state and apply the directory scope again to retry switching to cone mode."
+  zh-CN: "已应用所选范围的等价自定义规则。核对当前状态后，再次应用目录范围可重试切换到 cone 模式。"
+archive_title:
+  en: Version Archive
+  zh-CN: 版本归档
+archive_revision:
+  en: Commit, branch, or tag
+  zh-CN: 提交、分支或标签
+archive_resolve:
+  en: Resolve Version
+  zh-CN: 核对版本
+archive_commit:
+  en: Commit ID
+  zh-CN: 提交 ID
+archive_format:
+  en: Archive format
+  zh-CN: 归档格式
+archive_destination:
+  en: Save path
+  zh-CN: 保存路径
+archive_save_zip:
+  en: Save as ZIP…
+  zh-CN: 保存为 ZIP…
+archive_save_tar:
+  en: Save as TAR…
+  zh-CN: 保存为 TAR…
+archive_export:
+  en: Export Archive
+  zh-CN: 导出归档
+archive_reading:
+  en: Resolving the selected version…
+  zh-CN: 正在核对所选版本…
+archive_selecting:
+  en: Checking the save location…
+  zh-CN: 正在核对保存位置…
+archive_writing:
+  en: Exporting the archive…
+  zh-CN: 正在导出归档…
+archive_cancelling:
+  en: Cancelling the export…
+  zh-CN: 正在取消导出…
+archive_saved:
+  en: Archive saved.
+  zh-CN: 归档已保存。
+archive_cancelled:
+  en: Archive export cancelled.
+  zh-CN: 已取消归档导出。
+archive_exists:
+  en: A file already exists at the selected location.
+  zh-CN: 所选位置已存在同名文件。
+archive_permission:
+  en: Access to the archive or its save location was denied.
+  zh-CN: 无权访问归档数据或保存位置。
+archive_version_failed:
+  en: Could not resolve the selected version.
+  zh-CN: 无法核对所选版本。
+archive_failed:
+  en: Could not export the archive.
+  zh-CN: 无法导出归档。
+bundle_title:
+  en: Git Bundle
+  zh-CN: Git Bundle
+bundle_export:
+  en: Export Bundle
+  zh-CN: 导出 Bundle
+bundle_import:
+  en: Import Bundle
+  zh-CN: 导入 Bundle
+bundle_loading_refs:
+  en: Reading local branches and tags…
+  zh-CN: 正在读取本地分支和标签…
+bundle_preflighting:
+  en: Checking Bundle format and prerequisites…
+  zh-CN: 正在检查 Bundle 格式和前置对象…
+bundle_exporting:
+  en: Creating and verifying the offline Bundle…
+  zh-CN: 正在生成并验证离线 Bundle…
+bundle_importing:
+  en: Verifying Bundle objects and creating the selected reference…
+  zh-CN: 正在验证 Bundle 对象并创建所选引用…
+bundle_stopping:
+  en: Cancelling Bundle operation…
+  zh-CN: 正在取消 Bundle 操作…
+bundle_cancelled:
+  en: Bundle operation cancelled.
+  zh-CN: 已取消 Bundle 操作。
+bundle_select_file:
+  en: Choose a Git Bundle file
+  zh-CN: 选择 Git Bundle 文件
+bundle_picker_failed:
+  en: Could not open the file picker.
+  zh-CN: 无法打开文件选择器。
+bundle_choose_refs:
+  en: Select local branches and tags to export.
+  zh-CN: 选择要导出的本地分支和标签。
+bundle_no_refs:
+  en: This repository has no local branches or tags to export.
+  zh-CN: 此仓库没有可导出的本地分支或标签。
+bundle_disclosure:
+  en: The Bundle includes all history reachable from the selected references, including content deleted in later commits.
+  zh-CN: Bundle 包含所选引用的全部可达历史，包括后来在提交中删除的内容。
+bundle_choose_output:
+  en: Choose Bundle Save Location
+  zh-CN: 选择 Bundle 保存位置
+bundle_select_source:
+  en: Select one source reference.
+  zh-CN: 选择一个来源引用。
+bundle_destination_name:
+  en: New branch or tag name
+  zh-CN: 新分支或标签名称
+bundle_new_branch:
+  en: New Branch
+  zh-CN: 新分支
+bundle_new_tag:
+  en: New Tag
+  zh-CN: 新标签
+bundle_review_import:
+  en: Review Import
+  zh-CN: 核对导入
+bundle_mapping:
+  en: Source and new reference
+  zh-CN: 来源和新建引用
+bundle_close_preview:
+  en: Close Preview
+  zh-CN: 关闭预览
+bundle_repository:
+  en: Shared Git directory
+  zh-CN: Git 共享目录
+bundle_invalid_header:
+  en: The Bundle header is invalid.
+  zh-CN: Bundle 包头无效。
+bundle_unsupported_format:
+  en: This Bundle format, object format, or capability is unsupported for offline exchange with this repository.
+  zh-CN: 此 Bundle 的格式、对象格式或能力不适用于当前仓库的离线交换。
+bundle_missing_prerequisites:
+  en: The receiving repository is missing these prerequisite commits.
+  zh-CN: 接收仓库缺少以下前置提交。
+bundle_preflight_failed:
+  en: Git could not verify the Bundle prerequisites or reference list.
+  zh-CN: Git 无法验证 Bundle 的前置对象或引用清单。
+bundle_payload_failed:
+  en: Git could not verify the Bundle payload or its reachable objects.
+  zh-CN: Git 无法验证 Bundle 载荷或其可达对象。
+bundle_invalid_selection:
+  en: Choose a valid new reference name and a suitable source object.
+  zh-CN: 请选择有效的新引用名称和适合该引用类型的来源对象。
+bundle_ref_exists:
+  en: That reference already exists. Choose another name.
+  zh-CN: 该引用已存在，请另选名称。
+bundle_output_exists:
+  en: That file already exists. Choose another save location.
+  zh-CN: 该文件已存在，请另选保存位置。
+bundle_stale_file:
+  en: The Bundle file changed. Choose the file again to repeat preflight.
+  zh-CN: Bundle 文件已变化，请重新选择并预检。
+bundle_stale_refs:
+  en: The selected reference changed. Refresh the selection and confirm again.
+  zh-CN: 所选引用已变化，请刷新选择并重新确认。
+maintenance_title:
+  en: Repository maintenance
+  zh-CN: 仓库维护
+maintenance_repository:
+  en: Shared Git directory
+  zh-CN: 共享 Git 目录
+maintenance_worktrees:
+  en: Registered worktrees
+  zh-CN: 已注册的工作树
+maintenance_bare:
+  en: Bare repository
+  zh-CN: 裸仓库
+maintenance_prunable:
+  en: Missing worktree with a retained registration
+  zh-CN: 工作树已缺失，登记将保留
+maintenance_commit_graph:
+  en: Update commit graph
+  zh-CN: 更新提交图
+maintenance_commit_graph_effect:
+  en: Update the shared index used to walk commit history.
+  zh-CN: 更新用于遍历提交历史的共享索引。
+maintenance_pack_refs:
+  en: Pack references
+  zh-CN: 打包引用
+maintenance_pack_refs_effect:
+  en: Compact reference storage while preserving reference targets.
+  zh-CN: 整理引用存储并保留各引用的目标。
+maintenance_loose_objects:
+  en: Pack loose objects
+  zh-CN: 打包松散对象
+maintenance_loose_objects_effect:
+  en: Pack local loose objects and remove loose copies that are already packed.
+  zh-CN: 打包本地松散对象，清除已存在于对象包中的松散副本。
+maintenance_preservation:
+  en: This offline task preserves recoverable objects, reflogs, worktree registrations, staged changes, and working files.
+  zh-CN: 此操作仅在本地运行，保留可恢复对象、引用日志、工作树登记、暂存内容和工作区文件。
+maintenance_reading:
+  en: Reading shared repository and worktrees…
+  zh-CN: 正在读取共享仓库和工作树…
+maintenance_checking:
+  en: Checking the confirmed worktrees and Git locks…
+  zh-CN: 正在复核已确认的工作树和 Git 锁…
+maintenance_running:
+  en: Running the selected maintenance task…
+  zh-CN: 正在运行所选维护项…
+maintenance_verifying:
+  en: Verifying the maintenance result…
+  zh-CN: 正在核对维护结果…
+maintenance_done:
+  en: Maintenance task completed.
+  zh-CN: 维护项已完成。
+maintenance_read_failed:
+  en: Could not read the maintenance scope. Refresh to retry.
+  zh-CN: 无法读取维护范围。请刷新后重试。
+maintenance_failed:
+  en: The maintenance task failed.
+  zh-CN: 维护项执行失败。
+maintenance_verify_failed:
+  en: Git ran the task, but verification failed.
+  zh-CN: Git 已运行维护项，结果复核失败。
+maintenance_stale:
+  en: Worktree registrations changed. Review the refreshed scope and confirm again.
+  zh-CN: 工作树登记已变化。请查看刷新后的范围并重新确认。
+maintenance_busy_app:
+  en: A repository or worktree write is in progress. Try again after it finishes.
+  zh-CN: 仓库或工作树正在写入。请等待完成后重试。
+maintenance_busy_operation:
+  en: This worktree has an unfinished Git operation or unresolved conflicts. Refresh after resolving them.
+  zh-CN: 此工作树有未结束的 Git 操作或未解决的冲突。请处理后刷新。
+maintenance_busy_lock:
+  en: Git reports a busy lock. Refresh after the other operation finishes.
+  zh-CN: Git 锁被占用。请等待相关操作结束后刷新。
+maintenance_unavailable_worktree:
+  en: Maintenance is unavailable while this registered worktree cannot be checked.
+  zh-CN: 无法核对这个已注册的工作树，维护暂不可用。
+maintenance_shared_objects:
+  en: Task unavailable because object storage uses a symbolic link.
+  zh-CN: 对象存储使用符号链接，此维护项不可用。
+maintenance_alternate_objects:
+  en: Loose object packing is unavailable because this repository references another object store.
+  zh-CN: 此仓库引用其他对象库，无法安全打包松散对象。
+maintenance_graph_disabled:
+  en: Git configuration disables the commit graph.
+  zh-CN: Git 配置已禁用提交图。
+maintenance_graph_incompatible:
+  en: Git cannot update a commit graph for shallow history, grafts, or replacement references.
+  zh-CN: Git 无法为浅历史、嫁接或替换引用更新提交图。
+bundle_branch_checked_out:
+  en: A worktree is already on that branch. Choose a different name.
+  zh-CN: 已有工作树检出此分支，请另选名称。
+maintenance_scope:
+  en: Maintenance scope
+  zh-CN: 维护范围

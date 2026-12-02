@@ -1304,6 +1304,23 @@ impl FolderView {
         })
     }
 
+    pub(in crate::ui) fn refresh_sparse_files(
+        &mut self,
+        tree: &crate::git::repository::Worktree,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.entry == Entry::Files
+            && self
+                .files
+                .source
+                .as_ref()
+                .is_some_and(|source| source.worktrees.contains(tree))
+        {
+            self.refresh_files(w, cx);
+        }
+    }
+
     pub(in crate::ui) fn refresh_files(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.file_navigation_busy() {
             return;

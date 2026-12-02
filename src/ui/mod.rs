@@ -37,6 +37,10 @@ use rust_i18n::t;
 use std::{
     io,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -51,6 +55,65 @@ actions!(patchfolio, [QuickOpenFiles, SearchWorkspaceFiles]);
 
 fn message(key: &'static str) -> SharedString {
     t!(key).into_owned().into()
+}
+
+#[derive(Default)]
+struct LatestGitRead(Option<Arc<AtomicBool>>);
+
+impl LatestGitRead {
+    fn start(&mut self) -> Arc<AtomicBool> {
+        self.cancel();
+        let request = Arc::<AtomicBool>::default();
+        self.0 = Some(request.clone());
+        request
+    }
+
+    fn pending(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn finish(&mut self, request: &Arc<AtomicBool>) -> bool {
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, request))
+        {
+            self.0 = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel(&mut self) {
+        if let Some(request) = self.0.take() {
+            request.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for LatestGitRead {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+#[cfg(test)]
+mod git_read_tests {
+    use super::LatestGitRead;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn stale_git_reads_cannot_take_the_current_request() {
+        let mut reads = LatestGitRead::default();
+        let first = reads.start();
+        let second = reads.start();
+        assert!(first.load(Ordering::Acquire));
+        assert!(!reads.finish(&first));
+        assert!(reads.pending());
+        assert!(reads.finish(&second));
+        assert!(!reads.pending());
+    }
 }
 
 fn panel_feedback(
@@ -386,6 +449,18 @@ impl Workspace {
         if self.page_busy(cx) {
             return;
         }
+        if self.page == Page::RepositoryActions
+            && page != Page::RepositoryActions
+            && let Some(actions) = &self.actions
+        {
+            actions.update(cx, |form, _| form.cancel_workflow_reads());
+        }
+        if self.page == Page::Organization
+            && page != Page::Organization
+            && let Some(view) = &self.organization
+        {
+            view.update(cx, |view, cx| view.cancel_bundle_reads(cx));
+        }
         let focus = match (self.page, page) {
             (
                 _,
@@ -440,7 +515,10 @@ impl Workspace {
             if self.page == Page::RepositoryActions
                 && let Some(actions) = &self.actions
             {
-                actions.update(cx, |form, cx| form.reload(cx));
+                actions.update(cx, |form, cx| {
+                    form.reload(cx);
+                    form.reload_workflow(cx);
+                });
             }
             if let Some(focus) = self.operations_focus.take() {
                 w.focus(&focus, cx);
@@ -650,6 +728,11 @@ impl Workspace {
 
     fn refresh_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let batch = self.refresh.drain();
+        if self.page == Page::RepositoryActions
+            && let Some(view) = &self.actions
+        {
+            view.update(cx, |view, cx| view.refresh_workflows(&batch, cx));
+        }
         if self.page == Page::Organization
             && let Some(view) = &self.organization
         {

@@ -1,5 +1,7 @@
 //! A history query captures its tips and filters once. Run resolution and traversal off the UI thread.
 
+pub mod notes;
+pub mod range_diff;
 mod search;
 
 pub use search::{PathPreview, PathSearchResult, preview_path, search_paths};
@@ -490,23 +492,60 @@ pub(super) fn peel_commit(
     revision: &str,
     cancel: &AtomicBool,
 ) -> Result<Option<String>, GitError> {
-    let expression = format!("{revision}^{{commit}}");
-    let args = [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        &expression,
-    ]
-    .map(OsStr::new);
-    let output = execute(cwd, &args, Mode::BackgroundRead(cancel), |_| {})?;
-    if output.status.code() == Some(1) {
+    revision_id(
+        cwd,
+        OsStr::new(revision),
+        "^{commit}",
+        Mode::BackgroundRead(cancel),
+        true,
+    )
+}
+
+/// Resolves an existing object without peeling annotated tags.
+pub fn resolve_object(cwd: &Path, revision: &OsStr, mode: Mode<'_>) -> Result<String, GitError> {
+    resolve_revision(cwd, revision, "^{object}", mode)
+}
+
+/// Resolves a revision to a commit, recursively peeling annotated tags as needed.
+pub fn resolve_commit(cwd: &Path, revision: &OsStr, mode: Mode<'_>) -> Result<String, GitError> {
+    resolve_revision(cwd, revision, "^{commit}", mode)
+}
+
+fn resolve_revision(
+    cwd: &Path,
+    revision: &OsStr,
+    suffix: &str,
+    mode: Mode<'_>,
+) -> Result<String, GitError> {
+    revision_id(cwd, revision, suffix, mode, false)?
+        .ok_or_else(|| invalid("missing Git object ID").into())
+}
+
+fn revision_id(
+    cwd: &Path,
+    revision: &OsStr,
+    suffix: &str,
+    mode: Mode<'_>,
+    quiet: bool,
+) -> Result<Option<String>, GitError> {
+    let mut expression = revision.to_owned();
+    expression.push(suffix);
+    let mut args = Vec::from(["rev-parse", "--show-object-format", "--verify"].map(OsStr::new));
+    if quiet {
+        args.push(OsStr::new("--quiet"));
+    }
+    args.extend([OsStr::new("--end-of-options"), &expression]);
+    let output = execute(cwd, &args, mode, |_| {})?;
+    if quiet && output.status.code() == Some(1) {
         return Ok(None);
     }
     let bytes = output.checked()?;
-    Ok(Some(oid(bytes
-        .strip_suffix(b"\n")
-        .ok_or_else(|| invalid("unterminated commit ID"))?)?))
+    let split = bytes
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .ok_or_else(|| invalid("missing Git object format"))?;
+    let format = ObjectFormat::from_output(&bytes[..=split])?;
+    Ok(Some(format.parse_oid_line(&bytes[split + 1..])?))
 }
 
 pub(crate) struct HeadOperation {
@@ -598,6 +637,47 @@ pub(super) fn oid(bytes: &[u8]) -> io::Result<String> {
         return Err(invalid("invalid Git object ID"));
     }
     Ok(String::from_utf8(bytes.to_owned()).expect("hex object ID"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectFormat {
+    Sha1,
+    Sha256,
+}
+
+impl ObjectFormat {
+    pub fn read(cwd: &Path, mode: Mode<'_>) -> Result<Self, GitError> {
+        let args = ["rev-parse", "--show-object-format"].map(OsStr::new);
+        let bytes = execute(cwd, &args, mode, |_| {})?.checked()?;
+        Ok(Self::from_output(&bytes)?)
+    }
+
+    fn from_output(bytes: &[u8]) -> io::Result<Self> {
+        match bytes {
+            b"sha1\n" => Ok(Self::Sha1),
+            b"sha256\n" => Ok(Self::Sha256),
+            _ => Err(invalid("unsupported Git object format")),
+        }
+    }
+
+    pub fn parse_oid(self, bytes: &[u8]) -> io::Result<String> {
+        let length = match self {
+            Self::Sha1 => 40,
+            Self::Sha256 => 64,
+        };
+        if bytes.len() != length {
+            return Err(invalid("object ID does not match Git object format"));
+        }
+        oid(bytes)
+    }
+
+    pub(super) fn parse_oid_line(self, bytes: &[u8]) -> io::Result<String> {
+        self.parse_oid(
+            bytes
+                .strip_suffix(b"\n")
+                .ok_or_else(|| invalid("unterminated Git object ID"))?,
+        )
+    }
 }
 
 fn number<T: std::str::FromStr>(bytes: &[u8]) -> io::Result<T> {

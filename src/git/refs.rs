@@ -1,11 +1,17 @@
 use super::repository::{
     RefreshQueue, Worktree, WorktreeEntry, WriteError, WriteScope, git_string,
 };
-use super::{GitError, Mode, Progress, execute, history::oid, run};
+use super::{
+    GitError, Mode, Progress, diagnostics, execute, git_command,
+    history::{ObjectFormat, oid},
+    prepare_git, run,
+};
+use crate::process::Running;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 
 pub enum RefAction {
@@ -126,10 +132,13 @@ pub(super) fn validate_named_ref(
     {
         return Err(input("invalid reference name"));
     }
-    let full = full_reference(namespace, name);
+    check_ref_format(tree, &full_reference(namespace, name), mode)
+}
+
+fn check_ref_format(tree: &Worktree, full_name: &OsStr, mode: Mode<'_>) -> Result<(), GitError> {
     let status = execute(
         &tree.root_path,
-        &["check-ref-format".as_ref(), &full],
+        &["check-ref-format".as_ref(), full_name],
         mode,
         |_| {},
     )?;
@@ -137,6 +146,105 @@ pub(super) fn validate_named_ref(
         return Err(input("invalid reference name"));
     }
     Ok(())
+}
+
+/// Prepare a single validated no-deref update and let the caller recheck its owner
+/// and reference type while Git holds the transaction lock.
+pub(super) fn update_ref_checked<T>(
+    cwd: &Path,
+    update: &[u8],
+    verify_locked: impl FnOnce() -> Result<(), T>,
+) -> Result<Result<(), T>, GitError> {
+    fn wait_for_reply(output: &mut impl Read, expected: &[u8]) -> Result<(), GitError> {
+        let mut reply = vec![0; expected.len()];
+        output.read_exact(&mut reply)?;
+        if reply != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected Git reference transaction response",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    let update = update.strip_suffix(b"\n").unwrap_or(update);
+    if update.is_empty() || update.contains(&b'\n') || update.contains(&0) {
+        return Err(input("expected one Git reference update"));
+    }
+    let mode = Mode::OfflineWrite;
+    let mut command = git_command(cwd, mode)?;
+    prepare_git(
+        &mut command,
+        &["update-ref", "--stdin"].map(OsStr::new),
+        mode,
+    );
+    let mut errors = tempfile::tempfile()?;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(errors.try_clone()?);
+    let mut process = Running::spawn(command, false)?;
+    let mut input = process.child.stdin.take().expect("piped stdin");
+    let mut output = BufReader::new(process.child.stdout.take().expect("piped stdout"));
+    let mut finished = false;
+    let result = (|| {
+        input.write_all(b"start\noption no-deref\n")?;
+        input.write_all(update)?;
+        input.write_all(b"\nprepare\n")?;
+        input.flush()?;
+        wait_for_reply(&mut output, b"start: ok\n")?;
+        wait_for_reply(&mut output, b"prepare: ok\n")?;
+        let result = verify_locked();
+        let (action, reply): (&[u8], &[u8]) = if result.is_ok() {
+            (b"commit\n", b"commit: ok\n")
+        } else {
+            (b"abort\n", b"abort: ok\n")
+        };
+        input.write_all(action)?;
+        finished = true;
+        input.flush()?;
+        wait_for_reply(&mut output, reply)?;
+        Ok(result)
+    })();
+    if !finished {
+        let _ = input.write_all(b"abort\n");
+    }
+    drop(input);
+    io::copy(&mut output, &mut io::sink())?;
+    let status = process.wait()?;
+    if !status.success() {
+        errors.rewind()?;
+        let diagnostic = diagnostics::read(errors, |_| {})?;
+        return Err(GitError::Exit { status, diagnostic });
+    }
+    result
+}
+
+/// Reads the exact full reference's object ID without peeling an annotated tag.
+pub fn reference_object_id(
+    tree: &Worktree,
+    full_name: &OsStr,
+    mode: Mode<'_>,
+) -> Result<String, GitError> {
+    if !full_name.as_encoded_bytes().starts_with(b"refs/") {
+        return Err(input("expected a full reference name"));
+    }
+    check_ref_format(tree, full_name, mode)?;
+    let format = ObjectFormat::read(&tree.root_path, mode)?;
+    let output = execute(
+        &tree.root_path,
+        &[
+            "show-ref".as_ref(),
+            "--verify".as_ref(),
+            "--hash".as_ref(),
+            "--".as_ref(),
+            full_name,
+        ],
+        mode,
+        |_| {},
+    )?;
+    Ok(format.parse_oid_line(&output.checked()?)?)
 }
 
 fn fetch_arguments(remote: &OsStr, batch: bool) -> Vec<OsString> {
@@ -776,7 +884,107 @@ impl BatchJob {
 #[cfg(test)]
 mod batch_tests {
     use super::*;
+    use crate::git::history::{resolve_commit, resolve_object};
     use crate::git::support::GitFixture;
+
+    #[test]
+    fn reference_object_id_pins_tags_and_peels_only_on_request() {
+        let fixture = GitFixture::new();
+        let root = &fixture.repo;
+        fixture.git(root, ["tag", "-a", "inner", "-m", "Inner"]);
+        fixture.git(root, ["tag", "-a", "outer", "inner", "-m", "Outer"]);
+        let tree = Worktree::discover(root).unwrap();
+        let tag = OsStr::new("refs/tags/outer");
+        let expected = fixture.git(root, ["rev-parse", "refs/tags/outer"]);
+        let id = reference_object_id(&tree, tag, Mode::Read).unwrap();
+        assert_eq!(id.as_bytes(), expected.strip_suffix(b"\n").unwrap());
+        assert_eq!(resolve_object(root, tag, Mode::Read).unwrap(), id);
+        let commit = resolve_commit(root, OsStr::new("HEAD"), Mode::Read).unwrap();
+        assert_ne!(id, commit);
+        fixture.git(root, ["update-ref", "refs/tags/outer", &commit]);
+        assert_eq!(reference_object_id(&tree, tag, Mode::Read).unwrap(), commit);
+        assert_eq!(
+            resolve_commit(root, OsStr::new(&id), Mode::Read).unwrap(),
+            commit
+        );
+
+        let tree_id = resolve_object(root, OsStr::new("HEAD^{tree}"), Mode::Read).unwrap();
+        fixture.git(root, ["tag", "tree-tag", &tree_id]);
+        let tree_tag = OsStr::new("refs/tags/tree-tag");
+        assert_eq!(
+            reference_object_id(&tree, tree_tag, Mode::Read).unwrap(),
+            tree_id
+        );
+        assert!(resolve_commit(root, tree_tag, Mode::Read).is_err());
+        assert!(resolve_object(root, OsStr::new(&"0".repeat(40)), Mode::Read).is_err());
+        for invalid in ["outer", "refs/tags/out", "refs/tags/outer^{commit}"] {
+            assert!(reference_object_id(&tree, OsStr::new(invalid), Mode::Read).is_err());
+        }
+
+        let cancel = AtomicBool::new(true);
+        let mode = Mode::BackgroundRead(&cancel);
+        assert!(matches!(
+            reference_object_id(&tree, tag, mode),
+            Err(GitError::Cancelled)
+        ));
+        assert!(matches!(
+            resolve_commit(root, tag, mode),
+            Err(GitError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn reference_object_id_checks_sha256_repository_format() {
+        let fixture = GitFixture::new();
+        let root = fixture.root().join("sha256");
+        std::fs::create_dir(&root).unwrap();
+        fixture.git(
+            &root,
+            [
+                "init",
+                "--template=",
+                "--object-format=sha256",
+                "-b",
+                "main",
+            ],
+        );
+        fixture.git(&root, ["config", "user.name", "Patchfolio"]);
+        fixture.git(&root, ["config", "user.email", "fixture@example.invalid"]);
+        fixture.git(&root, ["commit", "--allow-empty", "-m", "Initial"]);
+        let tree = Worktree::discover(&root).unwrap();
+        let branch = OsStr::new("refs/heads/main");
+        let id = reference_object_id(&tree, branch, Mode::Read).unwrap();
+        assert_eq!(id.len(), 64);
+        assert_eq!(resolve_commit(&root, branch, Mode::Read).unwrap(), id);
+        let format = ObjectFormat::read(&root, Mode::Read).unwrap();
+        assert_eq!(format, ObjectFormat::Sha256);
+        assert_eq!(format.parse_oid(id.as_bytes()).unwrap(), id);
+        assert!(format.parse_oid(&id.as_bytes()[..40]).is_err());
+        assert!(ObjectFormat::Sha1.parse_oid(id.as_bytes()).is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn reference_object_id_keeps_native_names() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let fixture = GitFixture::new();
+        let root = &fixture.repo;
+        let name = OsStr::from_bytes(b"refs/tags/native-\xff");
+        let head = fixture.git(root, ["rev-parse", "HEAD"]);
+        let head = head.strip_suffix(b"\n").unwrap();
+        let tree = Worktree::discover(root).unwrap();
+        // APFS rejects non-UTF-8 filenames, but Git can read these names from packed refs.
+        std::fs::write(
+            tree.common_git_dir.join("packed-refs"),
+            [head, b" ", name.as_bytes(), b"\n"].concat(),
+        )
+        .unwrap();
+        let id = reference_object_id(&tree, name, Mode::Read).unwrap();
+        assert_eq!(id.as_bytes(), head);
+        assert_eq!(resolve_commit(root, name, Mode::Read).unwrap(), id);
+        assert_eq!(resolve_object(root, name, Mode::Read).unwrap(), id);
+    }
 
     #[test]
     fn combines_linked_targets_fetches_missing_refs_and_checks_a_fresh_queue_item() {

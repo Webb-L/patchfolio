@@ -4,12 +4,14 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, TryLockError, Weak};
 
+use cap_std::{ambient_authority, fs::Dir};
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use super::{GitError, Mode, Progress, execute, run};
+use crate::files::FileIdentity;
 
 #[path = "folder_watch.rs"]
 pub(crate) mod folder_watch;
@@ -24,6 +26,9 @@ pub struct Worktree {
     pub git_dir: PathBuf,
     pub root_path: PathBuf,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorktreeIdentity([FileIdentity; 3]);
 
 impl Worktree {
     pub fn init(path: &Path) -> Result<Self, GitError> {
@@ -67,6 +72,19 @@ impl Worktree {
             common_git_dir: git_directory(&directory, "--git-common-dir")?,
             git_dir: git_directory(&directory, "--absolute-git-dir")?,
         })
+    }
+
+    /// Read the identities of the discovered directories. Recheck discovery to validate the paths.
+    pub(crate) fn identity(&self) -> io::Result<WorktreeIdentity> {
+        let identify = |path: &Path| -> io::Result<FileIdentity> {
+            let dir = Dir::open_ambient_dir(path, ambient_authority())?;
+            Ok(FileIdentity::from(&dir.dir_metadata()?))
+        };
+        Ok(WorktreeIdentity([
+            identify(&self.root_path)?,
+            identify(&self.git_dir)?,
+            identify(&self.common_git_dir)?,
+        ]))
     }
 
     /// Bind the caller's selected HEAD, index, file or operation state to its original owner.
@@ -243,8 +261,8 @@ impl From<GitError> for WriteError {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum LockScope {
-    Worktree,
     Shared,
+    Worktree,
     Destination,
 }
 
@@ -261,6 +279,22 @@ fn write_lock(scope: LockScope, path: &Path) -> Arc<Mutex<()>> {
     let lock = Arc::new(Mutex::new(()));
     locks.insert(key, Arc::downgrade(&lock));
     lock
+}
+
+fn ordered_write_locks<'a>(
+    worktrees: impl IntoIterator<Item = &'a Worktree>,
+    shared: bool,
+) -> Vec<Arc<Mutex<()>>> {
+    let mut keys = BTreeSet::new();
+    for tree in worktrees {
+        if shared {
+            keys.insert((LockScope::Shared, &tree.common_git_dir));
+        }
+        keys.insert((LockScope::Worktree, &tree.git_dir));
+    }
+    keys.into_iter()
+        .map(|(scope, path)| write_lock(scope, path))
+        .collect()
 }
 
 impl<S: PartialEq> MutationSelection<S> {
@@ -292,13 +326,11 @@ impl<S: PartialEq> MutationSelection<S> {
         refresh: &RefreshQueue,
         apply: impl FnOnce(&Worktree) -> Result<T, WriteError>,
     ) -> Result<T, WriteError> {
-        let shared = (scope == WriteScope::Shared)
-            .then(|| write_lock(LockScope::Shared, &self.tree.common_git_dir));
-        let _shared_guard = shared
-            .as_ref()
-            .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
-        let local = write_lock(LockScope::Worktree, &self.tree.git_dir);
-        let _local_guard = local.lock().unwrap_or_else(|e| e.into_inner());
+        let locks = ordered_write_locks([&self.tree], scope == WriteScope::Shared);
+        let _guards: Vec<_> = locks
+            .iter()
+            .map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()))
+            .collect();
         let result = (|| {
             let current = Worktree::discover(&self.tree.root_path)?;
             if current != self.tree {
@@ -308,6 +340,66 @@ impl<S: PartialEq> MutationSelection<S> {
         })();
         refresh.record(&self.tree, true, scope == WriteScope::Shared, false);
         result
+    }
+
+    /// Lock the selected tree and affected related trees, then recheck their identities.
+    /// The callback must re-read the confirmed dependencies before writing and must not
+    /// call another coordinated write. Git's native locks still protect against external writers.
+    pub fn write_group_locked<T>(
+        &self,
+        related: &[Worktree],
+        refresh: &RefreshQueue,
+        apply: impl FnOnce(&Worktree) -> Result<T, WriteError>,
+    ) -> Result<T, WriteError> {
+        self.with_write_group(related, refresh, false, apply)
+            .map(|result| result.expect("blocking lock group cannot be busy"))
+    }
+
+    /// Like `write_group_locked`, but returns `Ok(None)` on contention without running the
+    /// callback or scheduling a refresh. Pass the confirmed related trees and recheck their
+    /// membership in the callback when membership is part of the confirmation.
+    pub fn try_write_group_locked<T>(
+        &self,
+        related: &[Worktree],
+        refresh: &RefreshQueue,
+        apply: impl FnOnce(&Worktree) -> Result<T, WriteError>,
+    ) -> Result<Option<T>, WriteError> {
+        self.with_write_group(related, refresh, true, apply)
+    }
+
+    fn with_write_group<T>(
+        &self,
+        related: &[Worktree],
+        refresh: &RefreshQueue,
+        nonblocking: bool,
+        apply: impl FnOnce(&Worktree) -> Result<T, WriteError>,
+    ) -> Result<Option<T>, WriteError> {
+        let worktrees: BTreeSet<_> = std::iter::once(&self.tree).chain(related).collect();
+        let locks = ordered_write_locks(worktrees.iter().copied(), true);
+        let mut guards = Vec::with_capacity(locks.len());
+        for lock in &locks {
+            guards.push(if nonblocking {
+                match lock.try_lock() {
+                    Ok(guard) => guard,
+                    Err(TryLockError::Poisoned(error)) => error.into_inner(),
+                    Err(TryLockError::WouldBlock) => return Ok(None),
+                }
+            } else {
+                lock.lock().unwrap_or_else(|error| error.into_inner())
+            });
+        }
+        let result = (|| {
+            for tree in &worktrees {
+                if Worktree::discover(&tree.root_path)? != **tree {
+                    return Err(WriteError::Stale);
+                }
+            }
+            apply(&self.tree)
+        })();
+        for tree in worktrees {
+            refresh.record(tree, true, true, false);
+        }
+        result.map(Some)
     }
 }
 
@@ -319,11 +411,7 @@ pub(crate) fn write_worktree_files<T>(
 ) -> io::Result<T> {
     let root_lock = write_lock(LockScope::Destination, root);
     let _root_guard = root_lock.lock().unwrap_or_else(|error| error.into_inner());
-    let paths: BTreeSet<_> = worktrees.iter().map(|tree| &tree.git_dir).collect();
-    let locks: Vec<_> = paths
-        .into_iter()
-        .map(|path| write_lock(LockScope::Worktree, path))
-        .collect();
+    let locks = ordered_write_locks(worktrees, false);
     let _guards: Vec<_> = locks
         .iter()
         .map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()))
@@ -517,6 +605,14 @@ fn affected(tree: &Worktree, path: &Path, kind: EventKind) -> (bool, bool) {
                         | "CHERRY_PICK_HEAD"
                         | "REVERT_HEAD"
                         | "REBASE_HEAD"
+                        | "BISECT_START"
+                        | "BISECT_HEAD"
+                        | "BISECT_EXPECTED_REV"
+                        | "BISECT_LOG"
+                        | "BISECT_TERMS"
+                        | "BISECT_NAMES"
+                        | "BISECT_FIRST_PARENT"
+                        | "BISECT_ANCESTORS_OK"
                         | "rebase-merge"
                         | "rebase-apply"
                         | "sequencer"
@@ -595,6 +691,92 @@ mod tests {
             &tree.root_path,
             &["ls-files".as_ref(), "--stage".as_ref(), "-z".as_ref()],
         )
+    }
+
+    #[test]
+    fn lock_group_sorts_each_scope_independently_and_deduplicates_paths() {
+        let tree = |common: &str, local: &str| Worktree {
+            common_git_dir: common.into(),
+            git_dir: local.into(),
+            root_path: local.into(),
+        };
+        let first = tree("common-a", "local-z");
+        let second = tree("common-z", "local-a");
+        let linked = tree("common-a", "local-m");
+        let expected = [
+            (LockScope::Shared, "common-a"),
+            (LockScope::Shared, "common-z"),
+            (LockScope::Worktree, "local-a"),
+            (LockScope::Worktree, "local-m"),
+            (LockScope::Worktree, "local-z"),
+        ]
+        .map(|(scope, path)| write_lock(scope, Path::new(path)));
+        for trees in [
+            [&linked, &second, &first, &linked],
+            [&first, &linked, &second, &first],
+        ] {
+            let locks = ordered_write_locks(trees, true);
+            assert_eq!(locks.len(), expected.len());
+            assert!(
+                locks
+                    .iter()
+                    .zip(&expected)
+                    .all(|(actual, expected)| Arc::ptr_eq(actual, expected))
+            );
+        }
+    }
+
+    #[test]
+    fn lock_group_checks_owners_and_refreshes_only_selected_trees() {
+        let fixture = GitFixture::new();
+        let parent = Worktree::discover(&fixture.repo).unwrap();
+        let sibling = Worktree::discover(&fixture.add_worktree("sibling")).unwrap();
+        let child = Worktree::init(&fixture.repo.join("nested")).unwrap();
+        let related = [child.clone(), parent.clone()];
+        let (refresh, wake) = RefreshQueue::channel();
+        let selection = parent.selection(());
+        let child_local = write_lock(LockScope::Worktree, &child.git_dir);
+        let parent_shared = write_lock(LockScope::Shared, &parent.common_git_dir);
+        for contested in [&child_local, &parent_shared] {
+            let guard = contested.lock().unwrap();
+            let result = selection.try_write_group_locked(&related, &refresh, |_| {
+                panic!("contended lock group ran preflight")
+            });
+            assert!(matches!(result, Ok(None::<()>)));
+            assert_eq!(refresh.drain(), RefreshBatch::default());
+            assert!(matches!(wake.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            drop(guard);
+        }
+        assert!(matches!(
+            selection.write_group_locked(&related, &refresh, |current| {
+                assert_eq!(current, &parent);
+                for lock in [&child_local, &parent_shared] {
+                    assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+                }
+                assert!(
+                    write_lock(LockScope::Worktree, &sibling.git_dir)
+                        .try_lock()
+                        .is_ok()
+                );
+                Err::<(), _>(WriteError::Git(io::Error::other("partial write").into()))
+            }),
+            Err(WriteError::Git(_))
+        ));
+        wake.try_recv().unwrap();
+        assert_eq!(
+            refresh.drain(),
+            RefreshBatch {
+                worktrees: BTreeSet::from([parent.clone(), child.clone()]),
+                repositories: BTreeSet::from([parent.common_git_dir, child.common_git_dir]),
+                ..RefreshBatch::default()
+            }
+        );
+
+        fs::rename(child.git_dir, child.root_path.join("previous")).unwrap();
+        let stale = selection.try_write_group_locked(&related, &refresh, |_| {
+            panic!("changed child identity ran preflight")
+        });
+        assert!(matches!(stale, Err::<Option<()>, _>(WriteError::Stale)));
     }
 
     #[test]

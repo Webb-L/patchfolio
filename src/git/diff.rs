@@ -5,6 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::history::{oid, resolve_commit};
 use super::repository::{Worktree, git_string};
 use super::{GitError, Mode, execute};
 
@@ -70,28 +71,7 @@ fn read(tree: &Worktree, args: &[&OsStr], cancel: &AtomicBool) -> Result<Vec<u8>
 }
 
 fn object_id(bytes: &[u8]) -> Result<OsString, GitError> {
-    let id = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    if !matches!(id.len(), 40 | 64) || !id.iter().all(u8::is_ascii_hexdigit) {
-        return Err(invalid("invalid Git object ID"));
-    }
-    Ok(OsString::from(
-        std::str::from_utf8(id).expect("hex object ID"),
-    ))
-}
-
-fn commit_id(tree: &Worktree, revision: &OsStr, cancel: &AtomicBool) -> Result<OsString, GitError> {
-    let mut commit = revision.to_owned();
-    commit.push("^{commit}");
-    object_id(&read(
-        tree,
-        &[
-            "rev-parse".as_ref(),
-            "--verify".as_ref(),
-            "--end-of-options".as_ref(),
-            &commit,
-        ],
-        cancel,
-    )?)
+    Ok(oid(bytes.strip_suffix(b"\n").unwrap_or(bytes))?.into())
 }
 
 impl Comparison {
@@ -102,7 +82,10 @@ impl Comparison {
         cancel: &AtomicBool,
     ) -> Result<Self, GitError> {
         let resolve = |side| match side {
-            Endpoint::Revision(name) => commit_id(tree, &name, cancel).map(Endpoint::Revision),
+            Endpoint::Revision(name) => {
+                resolve_commit(&tree.root_path, &name, Mode::BackgroundRead(cancel))
+                    .map(|id| Endpoint::Revision(id.into()))
+            }
             other => Ok(other),
         };
         Ok(Self {
@@ -118,14 +101,14 @@ impl Comparison {
         revision: &OsStr,
         cancel: &AtomicBool,
     ) -> Result<Self, GitError> {
-        let id = commit_id(tree, revision, cancel)?;
+        let id = resolve_commit(&tree.root_path, revision, Mode::BackgroundRead(cancel))?;
         let parents = read(
             tree,
             &[
                 "rev-list".as_ref(),
                 "-1".as_ref(),
                 "--parents".as_ref(),
-                &id,
+                id.as_ref(),
                 "--".as_ref(),
             ],
             cancel,
@@ -150,7 +133,7 @@ impl Comparison {
         Ok(Self {
             tree: tree.clone(),
             base: Endpoint::Revision(base),
-            target: Endpoint::Revision(id),
+            target: Endpoint::Revision(id.into()),
         })
     }
 

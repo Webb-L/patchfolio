@@ -113,6 +113,7 @@ pub(super) fn apply(
         c.tab_bar = c.muted;
         c.tab_bar_segmented = c.sidebar;
         c.danger_foreground = color([0x8e2b39, 0xffb2bc]);
+        c.button_danger_foreground = c.danger_foreground;
     });
 }
 

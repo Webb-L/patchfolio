@@ -709,6 +709,7 @@ fn export_patch(
     if !destination.is_absolute() {
         return Err(invalid("expected an absolute patch destination"));
     }
+    let destination = crate::files::ExportDestination::capture(destination)?;
     let snapshot = Snapshot::capture(tree, selection)?;
     let scratch = PrivateIndex::new(tree)?;
     let combined = snapshot.combined_worktree(tree, &scratch)?;
@@ -716,16 +717,10 @@ fn export_patch(
     if patch.is_empty() {
         return Err(invalid("the selected files have no working-tree patch"));
     }
-    let parent = destination
-        .parent()
-        .ok_or_else(|| invalid("invalid patch destination"))?;
-    let mut output = tempfile::NamedTempFile::new_in(parent)?;
-    output.write_all(&patch)?;
-    output.as_file().sync_all()?;
-    output
-        .persist_noclobber(destination)
-        .map_err(|error| error.error)?;
-    Ok(())
+    destination.publish_new(|staged| {
+        staged.write_all(&patch)?;
+        Ok(())
+    })
 }
 
 fn diff_patch(tree: &Worktree, before: &str, after: &str) -> Result<Vec<u8>, GitError> {
