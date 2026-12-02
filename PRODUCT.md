@@ -44,4 +44,4 @@ Rust、Longbridge GPUI Kit 0.11.0、系统 Git 2.43+。安装分发使用 cargo-
 
 用键盘完成仓库切换、提交选择、文件导航及版本对比。焦点有可见标记并有读屏语义。深浅主题下，增删和冲突都同时用颜色、符号与文字表达。
 
-[功能规格与验收标准](specs/001-patchfolio/spec.md) · [全应用设计规范](DESIGN.md)
+[功能规格与验收标准](specs/archive/001-patchfolio/spec.md) · [全应用设计规范](DESIGN.md)

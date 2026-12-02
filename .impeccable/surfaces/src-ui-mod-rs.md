@@ -8,7 +8,7 @@ related_targets: ["src/ui/history.rs","src/ui/changes.rs","src/ui/diff.rs","src/
 # Patchfolio 应用界面与交互规范
 
 **模式** Operate  
-**范围** Linux、Windows、macOS 原生应用。覆盖三个阶段的工作区、对话框、恢复状态与设置。[全应用设计规范](../../DESIGN.md) · [功能规格](../../specs/001-patchfolio/spec.md)
+**范围** Linux、Windows、macOS 原生应用。覆盖三个阶段的工作区、对话框、恢复状态与设置。[全应用设计规范](../../DESIGN.md) · [功能规格](../../specs/archive/001-patchfolio/spec.md)
 
 ## 窗口与导航
 
@@ -113,4 +113,4 @@ related_targets: ["src/ui/history.rs","src/ui/changes.rs","src/ui/diff.rs","src/
 | 重启与预览 | 检查布局和筛选恢复、路径失效、搜索跳转、高亮及纯文本。 |
 | 双语与无障碍 | 在 Linux Wayland/X11、Windows、macOS，以简体中文和英文走完开仓库、切换仓库、两条提交比较、文件导航和交换。核对焦点、区域名称、状态播报及错误恢复。 |
 
-场景步骤与平台环境收录在验收指南中。[Spec Kit 运行与验收指南](../../specs/001-patchfolio/quickstart.md)
+场景步骤与平台环境收录在验收指南中。[Spec Kit 运行与验收指南](../../specs/archive/001-patchfolio/quickstart.md)

@@ -13,7 +13,7 @@ Patchfolio 是一个紧凑、清晰的桌面工作台。仓库和工作树提供
 
 「A · 历史审阅」是主窗口的已选方向。提交图中的两条选择对应下方可交换的基准和目标。仓库、提交、文件、行之间的关系应在视线移动时持续可辨。变更、集成、冲突解决和搜索沿用同一套导航、表格、Diff 与状态规则。
 
-本规范覆盖三个交付阶段，包括各界面的入口、状态与验收。效果图展示主窗口构图和色彩方向，图中仓库和提交为演示数据。[应用界面与交互规范](.impeccable/surfaces/src-ui-mod-rs.md) · [深浅主题效果图](docs/design/patchfolio-history-light-dark.png) · [产品范围](PRODUCT.md) · [功能规格](specs/001-patchfolio/spec.md)
+本规范覆盖三个交付阶段，包括各界面的入口、状态与验收。效果图展示主窗口构图和色彩方向，图中仓库和提交为演示数据。[应用界面与交互规范](.impeccable/surfaces/src-ui-mod-rs.md) · [深浅主题效果图](docs/design/patchfolio-history-light-dark.png) · [产品范围](PRODUCT.md) · [功能规格](specs/archive/001-patchfolio/spec.md)
 
 ## Colors
 

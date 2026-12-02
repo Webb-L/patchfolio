@@ -2,7 +2,7 @@
 
 ## 前置条件
 
-在仓库根目录使用 `rust-toolchain.toml` 指定的工具链和 Git 2.43+。原生环境使用 Linux x86_64 的 Wayland 与 X11、Windows x64、macOS arm64。先完成实现，再执行下面的已锁定版本构建和测试。[项目构建约定](../../PROJECT_STRUCTURE.md#检查与交付)
+在仓库根目录使用 `rust-toolchain.toml` 指定的工具链和 Git 2.43+。原生环境使用 Linux x86_64 的 Wayland 与 X11、Windows x64、macOS arm64。先完成实现，再执行下面的已锁定版本构建和测试。[项目构建约定](../../../PROJECT_STRUCTURE.md#检查与交付)
 
 ```sh
 cargo fmt --all -- --check
@@ -158,8 +158,8 @@ Windows 10 10.0.19042 上使用 MSVC 14.44 进行锁定构建，原生测试通�
 
 ## 原生菜单状态与文件通知复验 · 2026-12-02
 
-- Linux X11 和 Wayland 的 AT-SPI 均将禁用项报告为可见的菜单项，同时清除 `Enabled` 和 `Sensitive` 状态。X11 用 `agent-desktop` 确认方向键略过禁用项，点击禁用项后 Git 状态一致。用键盘暂存夹具文件后，重开菜单，核对「暂存文件」转为禁用、「取消暂存文件」转为启用。[菜单补丁](../../compat/gpui-component/PATCHFOLIO.md) · [AT-SPI 映射补丁](../../compat/accesskit-atspi-common/PATCHFOLIO.md)
-- macOS 的文件通知测试加入监听就绪标记，等主工作树和关联工作树的两个 FSEvents 流都收到标记，再排空夹具初始化通知并开始精确核对。先前版的同一专项 30 次中通过 2 次，修复后连续 40 次全通过。锁定的 macOS 原生全套测试通过 137 项。[文件通知测试](../../src/git/repository.rs)
+- Linux X11 和 Wayland 的 AT-SPI 均将禁用项报告为可见的菜单项，同时清除 `Enabled` 和 `Sensitive` 状态。X11 用 `agent-desktop` 确认方向键略过禁用项，点击禁用项后 Git 状态一致。用键盘暂存夹具文件后，重开菜单，核对「暂存文件」转为禁用、「取消暂存文件」转为启用。[菜单补丁](../../../compat/gpui-component/PATCHFOLIO.md) · [AT-SPI 映射补丁](../../../compat/accesskit-atspi-common/PATCHFOLIO.md)
+- macOS 的文件通知测试加入监听就绪标记，等主工作树和关联工作树的两个 FSEvents 流都收到标记，再排空夹具初始化通知并开始精确核对。先前版的同一专项 30 次中通过 2 次，修复后连续 40 次全通过。锁定的 macOS 原生全套测试通过 137 项。[文件通知测试](../../../src/git/repository.rs)
 
 ## 当前源码原生复验 · 2026-12-02
 
@@ -175,7 +175,7 @@ Windows x64 和 macOS arm64 从同一份 635 文件的源码归档构建。归�
 
 ### Windows x64 · Windows 10 10.0.19042.487
 
-- MSVC 14.44 的 `cargo build --locked --offline` 成功，`cargo test --locked --offline --all-targets --no-fail-fast` 通过 130 项，另有 4 个测试内部的子进程通过。首轮发现暂存回归夹具的文件名包含 Windows 不允许的 `*`。修订夹具保留方括号、空格和连字符的字面路径断言，复跑通过。[暂存回归测试](../../src/git/changes.rs)
+- MSVC 14.44 的 `cargo build --locked --offline` 成功，`cargo test --locked --offline --all-targets --no-fail-fast` 通过 130 项，另有 4 个测试内部的子进程通过。首轮发现暂存回归夹具的文件名包含 Windows 不允许的 `*`。修订夹具保留方括号、空格和连字符的字面路径断言，复跑通过。[暂存回归测试](../../../src/git/changes.rs)
 - 在 1440×900、100% 缩放的登录桌面会话中，19,640 字节的同字节夹具各打开三次，Markdown 和纯文本的中位数分别为 293 毫秒和 208 毫秒。历史页隐藏期间从外部新增提交，切回后可见新旧提交。
 - 3,000 段 Markdown 预览在 1,372 毫秒后显示正文，滚动后确认文末图片已绘制。`Ctrl+A`、`Ctrl+C` 复制的 93,025 个字符与预期渲染文本逐字一致。
 - 目录内容搜索在 1,260,024 字节的文件中命中 `bulk.txt:12001:1`，覆盖大文件尾部的匹配。

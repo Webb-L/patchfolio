@@ -1,6 +1,6 @@
 # 分期实施任务 · Patchfolio
 
-任务按交付阶段与用户故事分组。`[P]` 表示经前置依赖满足后可以并行执行。`[USn]` 指向用户故事。文中代码路径均为计划路径。[规格](spec.md) · [计划](plan.md) · [数据模型](data-model.md) · [交互契约](contracts/desktop-workflows.md) · [验收指南](quickstart.md) · [项目结构规范](../../PROJECT_STRUCTURE.md)
+任务按交付阶段与用户故事分组。`[P]` 表示经前置依赖满足后可以并行执行。`[USn]` 指向用户故事。文中代码路径均为计划路径。[规格](spec.md) · [计划](plan.md) · [数据模型](data-model.md) · [交互契约](contracts/desktop-workflows.md) · [验收指南](quickstart.md) · [项目结构规范](../../../PROJECT_STRUCTURE.md)
 
 **实施状态**　Linux 桌面已验收 US1 至 US6，包括冲突恢复、整理与工作树、会话恢复和文件搜索。分发与跨平台结果见[原生验收矩阵](quickstart.md#原生验收矩阵)。勾选表示该任务的实现与对应验证已完成。
 
@@ -50,7 +50,7 @@
 
 ### 第一阶段发布验收
 
-- [X] T020 在 `Packager.toml` 配置 AppImage、Windows 安装程序和 DMG，按原生矩阵验收安装启动、打开仓库及 Git 写入。在 `tests/localization.rs` 验证消息键、插值参数、语言选择与回退。用 Wayland、X11、Windows x64 与 macOS arm64 分别验收语言切换、键盘和读屏，在 `specs/001-patchfolio/quickstart.md` 记录结果（FR-022、FR-023、SC-001、SC-004、SC-005、SC-008）。
+- [X] T020 在 `Packager.toml` 配置 AppImage、Windows 安装程序和 DMG，按原生矩阵验收安装启动、打开仓库及 Git 写入。在 `tests/localization.rs` 验证消息键、插值参数、语言选择与回退。用 Wayland、X11、Windows x64 与 macOS arm64 分别验收语言切换、键盘和读屏，在 `specs/archive/001-patchfolio/quickstart.md` 记录结果（FR-022、FR-023、SC-001、SC-004、SC-005、SC-008）。
 
 ## 第二阶段 · 集成与恢复
 
@@ -85,10 +85,10 @@
 
 ## 全阶段回归与交付
 
-- [X] T033 在 `specs/001-patchfolio/quickstart.md` 按发布阶段记录真实仓库夹具、十万提交、双语和原生矩阵验收结果。确认 AppImage、Windows 安装程序与 DMG，按公开发布需要接入签名及公证（FR-022、FR-023、SC-001 至 SC-008）。
+- [X] T033 在 `specs/archive/001-patchfolio/quickstart.md` 按发布阶段记录真实仓库夹具、十万提交、双语和原生矩阵验收结果。确认 AppImage、Windows 安装程序与 DMG，按公开发布需要接入签名及公证（FR-022、FR-023、SC-001 至 SC-008）。
 - [X] T034 按实机截图和焦点、读屏结果校准 `DESIGN.md` 的主题、布局与组件说明，记录两种 Linux 后端及 Windows、macOS 的验收证据（SC-001、SC-004）。
 
-T034 已记录四个原生环境的窗口截图、键盘焦点和读屏证据。Windows 补验了英文控件 NVDA 播报。macOS 补验了宽窄窗口、分隔条键盘操作和 Rust 高亮，并记录了 VoiceOver 对候选窗口、工具栏及两个按钮的实际播报。 [设计验收](../../DESIGN.md#原生窗口证据) · [T034 证据索引](../../docs/design/t034/README.md)
+T034 已记录四个原生环境的窗口截图、键盘焦点和读屏证据。Windows 补验了英文控件 NVDA 播报。macOS 补验了宽窄窗口、分隔条键盘操作和 Rust 高亮，并记录了 VoiceOver 对候选窗口、工具栏及两个按钮的实际播报。 [设计验收](../../../DESIGN.md#原生窗口证据) · [T034 证据索引](../../../docs/design/t034/README.md)
 
 ## 依赖与执行顺序
 

@@ -1,6 +1,6 @@
 # Patchfolio 项目结构规范
 
-本规范用于创建和维护 Rust 工程。产品范围、界面与交付顺序继续由对应规范定义。[产品范围](PRODUCT.md) · [设计规范](DESIGN.md) · [分期实施计划](specs/001-patchfolio/plan.md)
+本规范用于创建和维护 Rust 工程。产品范围、界面与交付顺序继续由对应规范定义。[产品范围](PRODUCT.md) · [设计规范](DESIGN.md) · [分期实施计划](specs/archive/001-patchfolio/plan.md)
 
 ## Rust 与 Cargo 基线
 
@@ -58,7 +58,11 @@ patchfolio/
 │   ├── saved_changes.rs
 │   └── session.rs
 ├── docs/design/
-├── specs/001-patchfolio/
+├── specs/
+│   └── archive/
+│       ├── 001-patchfolio/
+│       ├── 002-workspace-dashboard/
+│       └── 003-workspace-files/
 ├── .agents/skills/
 ├── .specify/
 ├── .impeccable/surfaces/
@@ -97,7 +101,7 @@ main → lib → ui
 - 一个用例进入负责其不变量的现有模块。模块默认私有，包内协作用 `pub(crate)` 或更窄的可见性。独立编译的 `tests/*.rs` 通过有明确定义的场景接口调用；解析器、进程实现和竞态细节留在模块内部测试。 [Cargo 测试目标](https://doc.rust-lang.org/cargo/reference/cargo-targets.html#tests)
 - 可失败操作返回 `Result` 并保留因果上下文。用 `Path`、`PathBuf` 和 `OsStr` 传递文件路径，展示编码单独处理。输入、文件、Git 输出和子进程退出错误都走可恢复路径。
 - 界面线程处理绘制和状态更新。Git I/O、解析及持久化工作移出渲染路径。读任务取消并回收进程，界面仅接收当前查询代次的结果；写操作完成后按 Git 的实际状态刷新。
-- 由 Git 层统一复核、协调及串行化写操作。锁定范围分别识别共享仓库和工作树；同时需要两者时，先协调共享仓库，再获取工作树的写入权限。Git 继续提供原生进程锁与应用补丁校验。 [数据模型](specs/001-patchfolio/data-model.md)
+- 由 Git 层统一复核、协调及串行化写操作。锁定范围分别识别共享仓库和工作树；同时需要两者时，先协调共享仓库，再获取工作树的写入权限。Git 继续提供原生进程锁与应用补丁校验。 [数据模型](specs/archive/001-patchfolio/data-model.md)
 - 应用设置及搁置使用系统数据目录。安全落盘与迁移由存储层负责，保留旧数据的可读取或恢复路径。搁置相关流程由应用编排先保存可恢复数据，再执行 Git 写入。
 - 平台差异在窗口、系统目录或进程适配处用 `cfg` 和目标专用依赖处理，跨平台业务调用保持统一。实现优先采用安全 Rust；如需原生 FFI，在调用边界记录安全前提及验证。 [Cargo 目标专用依赖](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#platform-specific-dependencies)
 
@@ -121,4 +125,4 @@ cargo packager --release
 | `aarch64-pc-windows-msvc` | Windows ARM64 的 NSIS、MSI 和免安装 ZIP，原生安装及启动验收。 |
 | `aarch64-apple-darwin` | macOS arm64 DMG，原生装载与启动验收。 |
 
-发布前按阶段验证打开仓库、Git 读写、键盘和读屏。用 `.gitignore` 排除 `target/` 与生成的安装包。临时夹具和用户配置保存在各自运行目录，发布凭据由对应平台安全注入。[运行与验收指南](specs/001-patchfolio/quickstart.md) · [cargo-packager 配置](https://github.com/crabnebula-dev/cargo-packager#configuration)
+发布前按阶段验证打开仓库、Git 读写、键盘和读屏。用 `.gitignore` 排除 `target/` 与生成的安装包。临时夹具和用户配置保存在各自运行目录，发布凭据由对应平台安全注入。[运行与验收指南](specs/archive/001-patchfolio/quickstart.md) · [cargo-packager 配置](https://github.com/crabnebula-dev/cargo-packager#configuration)

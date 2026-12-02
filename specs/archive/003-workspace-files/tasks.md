@@ -30,7 +30,7 @@ description: "工作区文件页的实施任务、依赖与验收"
 - [X] T008 [P] [US1] 在 `src/files/text.rs` 实现 UTF-8 检测、文本格式记录和单文件写入。按同一发布入口复核文件身份、原始字节摘要及当前工作树锁，保留 BOM、换行和权限，发布失败保留磁盘原内容。对应 FR-003、FR-004 和 `编辑文档.条目`、`编辑文档.加载时的磁盘快照`、`编辑文档.文本及修订`。[数据模型](data-model.md)
 - [X] T009 [US1] 在 `src/files/mod.rs`、`src/ui/folder/files.rs`、`src/ui/folder.rs`、`src/ui/folder/scope.rs`、`src/ui/workspace.rs` 接入文件页、范围与树、编辑器、系统定位和外部打开。通过同一待导航动作处理范围失效、页面内切换及未保存检查。对应 FR-001 至 FR-004 和 `编辑文档.文本及修订`、`编辑文档.脏状态`、`文件范围.代次`。[数据模型](data-model.md)
 - [X] T010 [US1] 在 `src/ui/mod.rs`、`src/ui/folder/session.rs`、`tests/session.rs` 接入顶栏入口、替换项目与窗口关闭的草稿门，验证既有会话格式恢复与范围移除后保留草稿。工作树刷新沿用 T003。对应 FR-001、FR-003、FR-004。
-- [X] T011 [US1] 在 `locales/ui.yml` 补齐文件页、草稿、系统操作和失败提示的简中及英文文案。按 `specs/003-workspace-files/quickstart.md` 的 Q01、Q02 核对 SC-001、SC-002，形成可单独验收的首个增量。
+- [X] T011 [US1] 在 `locales/ui.yml` 补齐文件页、草稿、系统操作和失败提示的简中及英文文案。按 `specs/archive/003-workspace-files/quickstart.md` 的 Q01、Q02 核对 SC-001、SC-002，形成可单独验收的首个增量。
 
 ## 阶段 4 · US2 查找内容并预览跨文件替换（P1）
 
@@ -70,7 +70,7 @@ description: "工作区文件页的实施任务、依赖与验收"
 - [X] T027 [P] [US4] 在 `src/ui/repository_actions.rs` 为目标、分支和远端提供可聚焦的对象及菜单，由菜单预填已验证的表单目标，复用管理、同步和确认。对应 FR-014、FR-015。
 - [X] T028 [P] [US4] 在 `src/ui/organization.rs` 为 Stash、搁置、变更清单、标签和工作树添加适用菜单，复用操作、禁用条件与确认。对应 FR-014、FR-015。
 - [X] T029 [P] [US4] 在 `src/ui/conflicts.rs`、`src/ui/conflicts/render.rs` 为冲突文件和 Git 操作提供对应菜单，绑定版本及操作状态，复用应用、继续与中止确认。对应 FR-014、FR-015。
-- [X] T030 [US4] 在 `locales/ui.yml` 与 `tests/localization.rs` 集中核对两种语言的菜单、快捷键和可访问名称。在开发环境执行 `specs/003-workspace-files/quickstart.md` 的 Q06、Q07，核对九类页面、窄窗、键盘路径和读屏状态。由 T036 完成四种目标环境的原生复验。对应 SC-006、SC-007。
+- [X] T030 [US4] 在 `locales/ui.yml` 与 `tests/localization.rs` 集中核对两种语言的菜单、快捷键和可访问名称。在开发环境执行 `specs/archive/003-workspace-files/quickstart.md` 的 Q06、Q07，核对九类页面、窄窗、键盘路径和读屏状态。由 T036 完成四种目标环境的原生复验。对应 SC-006、SC-007。
 
 ## 阶段 7 · US5 编辑并验证忽略规则（P2）
 
@@ -86,7 +86,7 @@ description: "工作区文件页的实施任务、依赖与验收"
 ## 阶段 8 · 回归与原生验收
 
 - [X] T035 [P] 以 `Cargo.toml`、`Cargo.lock` 执行格式检查、锁定 Clippy、测试及构建，覆盖 `tests/history_review.rs`、`tests/staging.rs`、`tests/recovery.rs`、`tests/session.rs` 和 `tests/localization.rs`。核对新文件搜索与现有 HEAD 路径审阅、Git 暂存和冲突处理的回归。
-- [X] T036 [P] 按 `specs/003-workspace-files/quickstart.md` 执行并记录 Q01 至 Q07 的原生结果，覆盖 Linux Wayland、Linux X11、Windows x64 和 macOS arm64。核对系统回收拒绝、无覆盖移动、命令停止、两种语言、深浅主题、常规窗及窄窗、输入法和读屏。[通过项与受阻项](quickstart.md#验收记录--2026-12-01)
+- [X] T036 [P] 按 `specs/archive/003-workspace-files/quickstart.md` 执行并记录 Q01 至 Q07 的原生结果，覆盖 Linux Wayland、Linux X11、Windows x64 和 macOS arm64。核对系统回收拒绝、无覆盖移动、命令停止、两种语言、深浅主题、常规窗及窄窗、输入法和读屏。[通过项与受阻项](quickstart.md#验收记录--2026-12-01)
 
 Windows x64 与 macOS arm64 已用同一份当前源码完成锁定构建、全套自动化测试和桌面复验，macOS 九类页面的键盘菜单逐项通过。[当前源码复验](quickstart.md#当前源码原生复验--2026-12-02)
 

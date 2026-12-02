@@ -4,7 +4,7 @@
 
 **决定**　由 `FolderView` 推导当前文件根。项目范围使用已打开的目录，单一范围使用发现并验证过的 `Worktree.root_path`。使用根目录身份和递增代次管理文件页，目录树按需读取一层，搜索在后台沿同一文件边界遍历，分批送入虚拟列表。应用内写入完成后刷新受影响目录，对相交的工作树调用 `RefreshQueue::refresh_worktree`。文件页重新进入和手动刷新时复核目录与当前文档，覆盖未被 Git 监听的普通目录。
 
-**依据**　`select_scope`、`prune_scopes` 和项目替换分别处理普通选择、工作树失效与关闭项目。现有刷新队列按工作树身份通知 Git 视图，不能表示所有普通文件。已有的 `search_paths` 通过 `git ls-tree` 搜索固定的 HEAD，只适用于历史版本。[范围选择](../../src/ui/folder/scope.rs) · [工作区](../../src/ui/folder.rs) · [历史路径查询](../../src/git/history/search.rs) · [刷新队列](../../src/git/repository.rs)
+**依据**　`select_scope`、`prune_scopes` 和项目替换分别处理普通选择、工作树失效与关闭项目。现有刷新队列按工作树身份通知 Git 视图，不能表示所有普通文件。已有的 `search_paths` 通过 `git ls-tree` 搜索固定的 HEAD，只适用于历史版本。[范围选择](../../../src/ui/folder/scope.rs) · [工作区](../../../src/ui/folder.rs) · [历史路径查询](../../../src/git/history/search.rs) · [刷新队列](../../../src/git/repository.rs)
 
 **比较过的做法**　整棵树预读或建立全文索引会延长首次打开并引入失效状态。仅遍历已发现的工作树会漏掉项目中的普通目录及文件。
 
@@ -16,7 +16,7 @@
 
 保存和跨文件替换复用单文件写入。先在目标父目录写完整内容，保留权限并同步，再校验路径身份和内容摘要并发布。已知工作树写入沿用 Git 层的工作树锁，涉及多个工作树时按稳定顺序取得锁。外部进程仍可能在最后一次复核和发布之间改写同一对象。跨平台文件系统提供单次原子替换，本计划用句柄、最后复核和错误反馈约束这一窗口。
 
-打开及定位调用 GPUI 的系统接口。Linux 和 macOS 使用 `trash` 5.4.0 调用系统回收站。Windows 使用 `ITransferSource::RecycleItem` 并指定系统回收站，只在收到回收条目时报告成功。目录枚举使用已验证句柄的完整路径，以保留 SMB 所需的 UNC 前缀。Windows 没有网络路径回收站，应用在调用 Shell 前拒绝这类目标。各平台均先确认目标，再复核路径和身份，并报告系统拒绝或取消。[文件操作](../../src/files/operations.rs) · [Windows 路径](../../src/files/platform.rs) · [Windows 回收实现](../../src/files/platform/recycle.rs) · [RecycleItem 文档](https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-itransfersource-recycleitem)
+打开及定位调用 GPUI 的系统接口。Linux 和 macOS 使用 `trash` 5.4.0 调用系统回收站。Windows 使用 `ITransferSource::RecycleItem` 并指定系统回收站，只在收到回收条目时报告成功。目录枚举使用已验证句柄的完整路径，以保留 SMB 所需的 UNC 前缀。Windows 没有网络路径回收站，应用在调用 Shell 前拒绝这类目标。各平台均先确认目标，再复核路径和身份，并报告系统拒绝或取消。[文件操作](../../../src/files/operations.rs) · [Windows 路径](../../../src/files/platform.rs) · [Windows 回收实现](../../../src/files/platform/recycle.rs) · [RecycleItem 文档](https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-itransfersource-recycleitem)
 
 **比较过的做法**　单次 `canonicalize` 无法约束后续路径变化。默认重命名可能覆盖刚出现的目标，原地截断会在中断时破坏文件。跨卷自动摘除源文件需要额外的失败恢复协议。
 
@@ -28,7 +28,7 @@ Windows 原生验收中，通用删除接口在 SMB 路径上把带回收偏好�
 
 跨文件替换按文件预览命中片段与修改，选中的文件逐个复核和发布。保留原有换行，跳过不可读、内容过期、含未保存草稿或不再符合路径约束的目标。部分成功与失败逐项反馈。跨文件替换按顺序处理，作用范围变更或取消时在单文件边界停下。
 
-**依据**　冲突编辑已经用同一编辑器。目录读取和写入可沿用后台任务及状态代次模式。版本比对必须包含原内容，不能仅由大小和修改时间推断。[冲突编辑](../../src/ui/conflicts.rs) · [历史查询的取消模式](../../src/ui/folder/path_search.rs)
+**依据**　冲突编辑已经用同一编辑器。目录读取和写入可沿用后台任务及状态代次模式。版本比对必须包含原内容，不能仅由大小和修改时间推断。[冲突编辑](../../../src/ui/conflicts.rs) · [历史查询的取消模式](../../../src/ui/folder/path_search.rs)
 
 **比较过的做法**　对所有结果一次写入会失去预览差异和部分失败定位。系统配置目录的持久化替换记录对本功能的确认和恢复没有必要。
 
@@ -40,7 +40,7 @@ Git 规则沿有效工作树自上而下核对目录和目标，先去掉已剪�
 
 `.dockerignore` 使用独立的 Rust 模式匹配器，按 Docker/Moby `patternmatcher` v0.6.1 解释规则。先处理 BOM、注释、空白及路径清理，再匹配构建上下文相对路径及其父目录，保留最后匹配行。使用锁定依赖图中的 `regex` 1 承担经转义的模式编译，覆盖 `*`、`**`、`?`、字符类、否定与错误模式，保留来源行。该格式的匹配结果用于 Docker 测试面板。
 
-**依据**　`ignore` 的 `matched_path_or_any_parents` 明示直接否定命中可先于祖先，Git 要求逐段处理目录。搜索与测试共享规则优先级，但安全遍历需要控制每次磁盘打开。`WalkBuilder` 内部读规则时直接打开文件，`follow_links(false)` 控制的是条目遍历。[现有 Git 发现](../../src/git/discovery.rs) · [Git 忽略规则](https://git-scm.com/docs/gitignore) · [ignore 匹配 API](https://docs.rs/ignore/0.4.35/ignore/gitignore/struct.Gitignore.html) · [Docker 构建上下文](https://docs.docker.com/build/concepts/context/#dockerignore-files) · [Moby 模式匹配](https://github.com/moby/patternmatcher/blob/v0.6.1/patternmatcher.go)
+**依据**　`ignore` 的 `matched_path_or_any_parents` 明示直接否定命中可先于祖先，Git 要求逐段处理目录。搜索与测试共享规则优先级，但安全遍历需要控制每次磁盘打开。`WalkBuilder` 内部读规则时直接打开文件，`follow_links(false)` 控制的是条目遍历。[现有 Git 发现](../../../src/git/discovery.rs) · [Git 忽略规则](https://git-scm.com/docs/gitignore) · [ignore 匹配 API](https://docs.rs/ignore/0.4.35/ignore/gitignore/struct.Gitignore.html) · [Docker 构建上下文](https://docs.docker.com/build/concepts/context/#dockerignore-files) · [Moby 模式匹配](https://github.com/moby/patternmatcher/blob/v0.6.1/patternmatcher.go)
 
 **比较过的做法**　直接把 Docker 模式交给 Git 的模式库会混淆根定位和目录规则。已查看的 `use-dockerignore` 0.0.1 仅提供行解析，`dockerignore-audit` 0.1.0 未返回语法诊断和来源。运行 Docker 构建来测试一条规则会引入守护进程和构建副作用。
 
@@ -52,7 +52,7 @@ Git 规则沿有效工作树自上而下核对目录和目标，先去掉已剪�
 
 将现有通用子进程管理移出 Git 专用模块供两个入口共用。复用 Unix 进程组及 Windows Job Object，关闭标准输入，并行排空两路输出，每路展示最近 256 KiB，截断时提示。停止时终止属本次组或 Job 的进程并等待回收。预览和初始化阶段只生成展示数据。
 
-**依据**　GPUI 0.11.0 提供自定义 Markdown 块、链接/图片回调及可访问对话框。对话框默认将 Enter 交给确认动作，需要将该回调与实际运行分离。Git 的现有进程层已有两平台取消和子进程清理经验。[确认流程](../../src/ui/conflicts.rs) · [进程管理](../../src/git/process.rs) · [取消测试](../../src/git/tests.rs)
+**依据**　GPUI 0.11.0 提供自定义 Markdown 块、链接/图片回调及可访问对话框。对话框默认将 Enter 交给确认动作，需要将该回调与实际运行分离。Git 的现有进程层已有两平台取消和子进程清理经验。[确认流程](../../../src/ui/conflicts.rs) · [进程管理](../../../src/process.rs) · [取消测试](../../../src/git/tests.rs)
 
 **比较过的做法**　正则识别代码块会漏掉 Markdown 嵌套语法，原生代码块右上角动作无法覆盖整块右键。复用 Git 专用命令入口会继承 Git 参数和环境处理。交互终端需要另行处理标准输入和终端生命周期。
 
@@ -62,7 +62,7 @@ Git 规则沿有效工作树自上而下核对目录和目标，先去掉已剪�
 
 新增 `Entry::Files` 作为内存页状态，恢复既有 Git 页面时沿用 `SessionEntry` 的已存值。保存会话时记录最后一个可持久化的仪表盘、变更或历史页面，原有会话格式继续可读。范围变更、项目替换、窗口关闭和页面内切换文件走同一个草稿检查流程。
 
-**依据**　锁定版本的 `ContextMenuExt` 入口支持右键和长按，键盘打开需应用桥接。现有仓库操作分支和远端为合并标签，需调整为可聚焦、可定位的行，再预填已有表单。多数写操作已有确认及复核入口。[工作区会话](../../src/ui/folder/session.rs) · [会话存储](../../src/storage.rs) · [仓库操作](../../src/ui/repository_actions.rs) · [窗口入口](../../src/ui/mod.rs)
+**依据**　锁定版本的 `ContextMenuExt` 入口支持右键和长按，键盘打开需应用桥接。现有仓库操作分支和远端为合并标签，需调整为可聚焦、可定位的行，再预填已有表单。多数写操作已有确认及复核入口。[工作区会话](../../../src/ui/folder/session.rs) · [会话存储](../../../src/storage.rs) · [仓库操作](../../../src/ui/repository_actions.rs) · [窗口入口](../../../src/ui/mod.rs)
 
 **比较过的做法**　逐页实现独立菜单会重复焦点恢复与安全检查。序列化新页枚举会让旧版本读取新设置出现未知值。
 
