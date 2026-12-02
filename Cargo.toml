@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[profile.release]
+strip = "symbols"
+
 [dependencies]
 async-channel = "2"
 cap-fs-ext = "=3.4.6"
@@ -51,5 +54,6 @@ url = "2"
 accesskit_atspi_common = { path = "compat/accesskit-atspi-common" }
 gpui-base = { path = "compat/gpui-base" }
 gpui-component = { path = "compat/gpui-component" }
+notify = { path = "compat/notify" }
 # GPUI's X11 backend still selects the 0.3 API, which rejects CJK Compound Text.
 xim-ctext = { path = "compat/xim-ctext" }

@@ -1,4 +1,4 @@
-use cap_std::fs::{Dir, DirBuilder, File, OpenOptions};
+use cap_std::fs::{Dir, DirBuilder, File, Metadata, OpenOptions};
 use std::ffi::{OsStr, OsString};
 use std::io;
 
@@ -81,8 +81,8 @@ pub(super) fn require_plain_dir(dir: &Dir) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-pub(super) fn is_reparse_point(_: &Dir, _: &OsStr) -> io::Result<bool> {
-    Ok(false)
+pub(super) fn is_reparse_point(_: &Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -120,9 +120,9 @@ pub(super) use recycle::recycle;
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use cap_std::fs::MetadataExt;
     use std::mem::{offset_of, size_of};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use std::os::windows::fs::MetadataExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::PathBuf;
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -187,9 +187,8 @@ mod windows {
             .map(|entry| entry.map(|entry| entry.file_name())))
     }
 
-    pub(crate) fn is_reparse_point(dir: &Dir, name: &OsStr) -> io::Result<bool> {
-        let path = directory_path(dir)?.join(name);
-        Ok(path.symlink_metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    pub(crate) fn is_reparse_point(metadata: &Metadata) -> bool {
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
 
     fn nt_error(status: NTSTATUS) -> io::Error {

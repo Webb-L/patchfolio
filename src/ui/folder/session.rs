@@ -132,7 +132,10 @@ impl FolderView {
         let panes = self.panes;
         self.select_scope(scope, ScopeDestination::Remembered, w, cx);
         self.panes = panes;
-        if !self.dashboard && self.entry == Entry::History {
+        if self.dashboard {
+            // Watch registration can finish before a single-repository session restores its page.
+            self.show_dashboard(cx);
+        } else if self.entry == Entry::History {
             self.ensure_history(cx);
         }
         if let Some(i) = scope {

@@ -160,7 +160,7 @@ impl FileScope {
         let meta = dir.symlink_metadata(name)?;
         let identity = FileIdentity::from(&meta);
         self.check_metadata_identity(identity)?;
-        let kind = if meta.is_symlink() || super::platform::is_reparse_point(dir, name)? {
+        let kind = if meta.is_symlink() || super::platform::is_reparse_point(&meta) {
             EntryKind::Link
         } else if meta.is_dir() {
             EntryKind::Directory

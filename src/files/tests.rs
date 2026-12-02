@@ -218,6 +218,10 @@ fn junction_cannot_be_used_as_a_parent_or_open_target() {
         scope.entry(Path::new("junction")).unwrap().kind,
         EntryKind::Link
     );
+    let entries = scope.entries(Path::new(""), None).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].kind, EntryKind::Link);
+    assert!(scope.preview(Path::new("junction/data")).is_err());
     assert!(scope.resolve(Path::new("junction")).is_err());
     assert!(scope.create(Path::new("junction/escape"), false).is_err());
     assert_eq!(fs::read(outside.join("data")).unwrap(), b"outside");

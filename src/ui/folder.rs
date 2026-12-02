@@ -356,7 +356,7 @@ impl Workspace {
                 .members
                 .iter()
                 .position(|m| m.present && m.tree == tree)
-                .unwrap_or_else(|| v.add_tree(tree, false, cx));
+                .unwrap_or_else(|| v.add_tree(tree, false, true, cx));
             v.dashboard = false;
             v.select_scope(Some(i), ScopeDestination::Initial(entry), w, cx);
             v.rescan(false, w, cx);
@@ -682,7 +682,10 @@ impl FolderView {
                 }
                 seen.insert(tree.clone());
                 if view
-                    .update(cx, |this, cx| this.add_tree(tree, refresh_existing, cx))
+                    .update(cx, |this, cx| {
+                        // Linux needs both the parent and its Gitlink owner in the initial plan.
+                        this.add_tree(tree, refresh_existing, cfg!(not(target_os = "linux")), cx)
+                    })
                     .is_err()
                 {
                     return;
@@ -735,6 +738,7 @@ impl FolderView {
         &mut self,
         tree: Worktree,
         refresh_existing: bool,
+        register_watch: bool,
         cx: &mut Context<Self>,
     ) -> usize {
         let (index, added) = if let Some(i) = self.members.iter().position(|m| m.tree == tree) {
@@ -756,7 +760,9 @@ impl FolderView {
         if added {
             // Register first so a change between discovery and the initial read is never missed.
             self.members[index].waiting_for_watch = self.membership.is_some();
-            self.monitor_members(Some(index));
+            if register_watch {
+                self.monitor_members(Some(index));
+            }
             self.rebuild_tree();
             cx.notify();
         }
