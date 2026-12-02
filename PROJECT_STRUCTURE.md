@@ -62,7 +62,8 @@ patchfolio/
 │   └── archive/
 │       ├── 001-patchfolio/
 │       ├── 002-workspace-dashboard/
-│       └── 003-workspace-files/
+│       ├── 003-workspace-files/
+│       └── 004-git-workflows/
 ├── .agents/skills/
 ├── .specify/
 ├── .impeccable/surfaces/

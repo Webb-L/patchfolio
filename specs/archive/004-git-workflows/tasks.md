@@ -7,7 +7,7 @@
 
 ## 工作阶段 1 · 准备
 
-- [X] T001 按 `rust-toolchain.toml` 和 `Cargo.toml` 确认锁定工具链与依赖。用 Git 2.43 和当前 Git 运行 `tests/fixtures.rs` 的仓库夹具回归，按 `specs/004-git-workflows/quickstart.md` 记录版本、平台和既有失败。以 `tests/support/mod.rs` 的隔离仓库作为新增用例的公共夹具。
+- [X] T001 按 `rust-toolchain.toml` 和 `Cargo.toml` 确认锁定工具链与依赖。用 Git 2.43 和当前 Git 运行 `tests/fixtures.rs` 的仓库夹具回归，按 `specs/archive/004-git-workflows/quickstart.md` 记录版本、平台和既有失败。以 `tests/support/mod.rs` 的隔离仓库作为新增用例的公共夹具。
 
 ## 工作阶段 2 · 共同基础
 
@@ -52,7 +52,7 @@
 
 ### P1 交付验收
 
-- [X] T017 按 `specs/004-git-workflows/quickstart.md` 执行 Q01 至 Q03。用 Git 2.43 和当前 Git 运行 `tests/git_workflows.rs` 的 P1 用例。在 Wayland、X11、Windows、macOS 验证每种写入的过期拒绝、至少 5 秒作业的进度与键盘导航，以及常规窗和 800×600 的双语、确认、取消、焦点与读屏。记录 FR-017、FR-018、SC-009、SC-010 结果。
+- [X] T017 按 `specs/archive/004-git-workflows/quickstart.md` 执行 Q01 至 Q03。用 Git 2.43 和当前 Git 运行 `tests/git_workflows.rs` 的 P1 用例。在 Wayland、X11、Windows、macOS 验证每种写入的过期拒绝、至少 5 秒作业的进度与键盘导航，以及常规窗和 800×600 的双语、确认、取消、焦点与读屏。记录 FR-017、FR-018、SC-009、SC-010 结果。
 
 ## 第二阶段交付 · P2 工作范围与备注
 
@@ -79,7 +79,7 @@
 
 ### P2 交付验收
 
-- [X] T025 按 `specs/004-git-workflows/quickstart.md` 执行 Q04、Q05，并复跑 `tests/git_workflows.rs` 的 P1 回归。Git 2.43 和当前 Git 均验证稀疏模式读回及 Notes 条件发布。按四种原生环境及共同要求记录每种写入的过期、至少 5 秒作业、双语、常规窗与 800×600、焦点及读屏结果。FR-017、FR-018、SC-009、SC-010。
+- [X] T025 按 `specs/archive/004-git-workflows/quickstart.md` 执行 Q04、Q05，并复跑 `tests/git_workflows.rs` 的 P1 回归。Git 2.43 和当前 Git 均验证稀疏模式读回及 Notes 条件发布。按四种原生环境及共同要求记录每种写入的过期、至少 5 秒作业、双语、常规窗与 800×600、焦点及读屏结果。FR-017、FR-018、SC-009、SC-010。
 
 ## 第三阶段交付 · P3 交换与维护
 
@@ -120,11 +120,11 @@
 
 ### P3 交付验收
 
-- [X] T037 按 `specs/004-git-workflows/quickstart.md` 执行 Q06 至 Q08，用 Git 2.43 和当前 Git 验证 `tests/git_workflows.rs` 的相关用例。在四种原生环境记录每种写入或导入的过期拒绝、至少 5 秒作业的进度及键盘导航、双语及两种窗口、焦点和读屏。FR-017、FR-018、SC-009、SC-010。
+- [X] T037 按 `specs/archive/004-git-workflows/quickstart.md` 执行 Q06 至 Q08，用 Git 2.43 和当前 Git 验证 `tests/git_workflows.rs` 的相关用例。在四种原生环境记录每种写入或导入的过期拒绝、至少 5 秒作业的进度及键盘导航、双语及两种窗口、焦点和读屏。FR-017、FR-018、SC-009、SC-010。
 
 ## 工作阶段 11 · 最终回归
 
-- [X] T038 按 `Cargo.toml` 运行格式检查、锁定 Clippy 和全量测试。复核 `tests/localization.rs` 的双语和占位参数，以及 `tests/staging.rs`、`tests/recovery.rs`、`tests/diff_review.rs`、`tests/saved_changes.rs` 的既有行为。在 `specs/004-git-workflows/quickstart.md` 汇总各阶段的真实命令、版本、通过项及仍受阻的验收。
+- [X] T038 按 `Cargo.toml` 运行格式检查、锁定 Clippy 和全量测试。复核 `tests/localization.rs` 的双语和占位参数，以及 `tests/staging.rs`、`tests/recovery.rs`、`tests/diff_review.rs`、`tests/saved_changes.rs` 的既有行为。在 `specs/archive/004-git-workflows/quickstart.md` 汇总各阶段的真实命令、版本、通过项及仍受阻的验收。
 
 ## 依赖和执行顺序
 

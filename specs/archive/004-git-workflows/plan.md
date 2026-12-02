@@ -24,7 +24,7 @@
 
 ## 宪章与设计复核
 
-规划前检查发现项目宪章仍是未实例化的模板。按产品、项目结构和功能规格核对，沿用单包、现有责任边界和原生验证要求。[项目宪章](../../.specify/memory/constitution.md) · [产品基线](../../PRODUCT.md) · [项目结构](../../PROJECT_STRUCTURE.md)
+规划前检查发现项目宪章仍是未实例化的模板。按产品、项目结构和功能规格核对，沿用单包、现有责任边界和原生验证要求。[项目宪章](../../../.specify/memory/constitution.md) · [产品基线](../../../PRODUCT.md) · [项目结构](../../../PROJECT_STRUCTURE.md)
 
 设计后复核通过。Git 操作复用 `Worktree` 和 `MutationSelection`，避免重复维护仓库状态。子模块、稀疏检出、备注、引用导入和文件发布分别定义了失败保全及竞争时的判定。所有动作沿用双语、键盘、可见焦点和读屏要求。在应用内协调以外，Git 原生锁、条件引用更新和无覆盖发布各自承担对应的跨进程保护。[数据模型](data-model.md) · [交互契约](contracts/desktop-workflows.md)
 
@@ -33,7 +33,7 @@
 ### 规划产物
 
 ```text
-specs/004-git-workflows/
+specs/archive/004-git-workflows/
 ├── spec.md
 ├── plan.md
 ├── research.md
