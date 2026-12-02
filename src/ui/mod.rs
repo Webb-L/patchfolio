@@ -926,7 +926,12 @@ impl Workspace {
             bar = if self.recent_folders.iter().next().is_some() {
                 bar.child(self.folder_switcher(None, compact, cx))
             } else {
-                bar.child(Label::new("Patchfolio").font_weight(FontWeight::MEDIUM))
+                bar.child(
+                    h_flex()
+                        .gap_2()
+                        .child(img(icons::APP_ICON_PATH).size_4().flex_shrink_0())
+                        .child(Label::new("Patchfolio").font_weight(FontWeight::MEDIUM)),
+                )
             };
             bar = bar.child(div().flex_1());
         }
