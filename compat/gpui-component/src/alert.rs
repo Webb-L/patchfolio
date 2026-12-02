@@ -188,6 +188,18 @@ impl RenderOnce for Alert {
         let fg = self.variant.fg(cx);
         let border_color = self.variant.border_color(cx);
 
+        let message = match self.message {
+            Text::String(text) if cfg!(target_os = "macos") => div()
+                .id("message")
+                .role(Role::Label)
+                .aria_value(text.clone())
+                .child(text)
+                .into_any_element(),
+            message => message
+                .style(TextViewStyle::default().paragraph_gap(rems(0.2)))
+                .into_any_element(),
+        };
+
         h_flex()
             .flex_row_dir(cx)
             .id(self.id)
@@ -228,10 +240,7 @@ impl RenderOnce for Alert {
                                     )
                                 })
                             })
-                            .child(
-                                self.message
-                                    .style(TextViewStyle::default().paragraph_gap(rems(0.2))),
-                            ),
+                            .child(message),
                     ),
             )
             .when_some(self.on_close, |this, on_close| {

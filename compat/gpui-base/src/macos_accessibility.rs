@@ -2,7 +2,7 @@ use std::{ffi::CString, ptr::null_mut};
 
 use gpui::Window;
 use objc2::{
-    Message,
+    Message, class,
     encode::{Encode, EncodeArguments, EncodeReturn, Encoding},
     ffi::{class_addMethod, object_getClass},
     msg_send,
@@ -13,7 +13,7 @@ use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::NSPoint;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-pub fn install_window_hit_test_forwarder(window: &Window) {
+pub fn install_window_accessibility_forwarders(window: &Window) {
     let Some(view) = ns_view(window) else {
         return;
     };
@@ -29,6 +29,16 @@ pub fn install_window_hit_test_forwarder(window: &Window) {
                 sel!(accessibilityHitTest:),
                 hit_test_forwarder as extern "C" fn(_, _, _) -> _,
             );
+            if (&*class)
+                .superclass()
+                .is_some_and(|base| std::ptr::eq(base, class!(NSWindow)))
+            {
+                add_method(
+                    class.cast_mut(),
+                    sel!(accessibilityFocusedUIElement),
+                    focus_forwarder as extern "C" fn(_, _) -> _,
+                );
+            }
         }
     }
 }
@@ -37,6 +47,18 @@ extern "C" fn hit_test_forwarder(this: &NSWindow, _cmd: Sel, point: NSPoint) -> 
     this.contentView().map_or_else(null_mut, |view| unsafe {
         msg_send![&*view, accessibilityHitTest: point]
     })
+}
+
+extern "C" fn focus_forwarder(this: &NSWindow, _cmd: Sel) -> *mut AnyObject {
+    // AccessKit exposes logical keyboard focus through the window's content view.
+    let focused: *mut AnyObject = this.contentView().map_or_else(null_mut, |view| unsafe {
+        msg_send![&*view, accessibilityFocusedUIElement]
+    });
+    if focused.is_null() {
+        unsafe { msg_send![super(this, class!(NSWindow)), accessibilityFocusedUIElement] }
+    } else {
+        focused
+    }
 }
 
 fn ns_view(window: &Window) -> Option<&NSView> {

@@ -1485,9 +1485,12 @@ pub fn run() {
                 ..TitleBar::title_bar_options()
             }),
             app_id: Some("patchfolio".into()),
+            // Install the Mac accessibility adapter before the window first becomes key.
+            #[cfg(target_os = "macos")]
+            show: false,
             ..TitleBar::window_options()
         };
-        if let Err(error) = open_window(options, cx, |window, cx| {
+        let opened = open_window(options, cx, |window, cx| {
             let workspace = cx.new(|cx| Workspace::new(window, cx));
             let view = workspace.downgrade();
             window.on_window_should_close(cx, move |w, cx| {
@@ -1504,7 +1507,11 @@ pub fn run() {
                 .unwrap_or(true)
             });
             workspace
-        }) {
+        });
+        #[cfg(target_os = "macos")]
+        let opened = opened
+            .and_then(|(handle, _)| handle.update(cx, |_, window, _| window.activate_window()));
+        if let Err(error) = opened {
             eprintln!("Patchfolio: {error:#}");
             std::process::exit(1);
         }

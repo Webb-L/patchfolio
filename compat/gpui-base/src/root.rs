@@ -179,7 +179,7 @@ impl Root {
 
     pub fn new(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         #[cfg(all(target_os = "macos", not(test)))]
-        crate::install_window_hit_test_forwarder(window);
+        crate::macos_accessibility::install_window_accessibility_forwarders(window);
         let factories = cx
             .try_global::<PluginRegistry>()
             .map(|e| e.0.clone())

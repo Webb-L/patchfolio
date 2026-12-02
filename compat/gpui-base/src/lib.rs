@@ -136,7 +136,7 @@ pub use link::{Link, LinkStyles};
 pub use list_settings::ListSettings;
 #[cfg(all(target_os = "macos", not(test)))]
 #[doc(hidden)]
-pub use macos_accessibility::install_window_hit_test_forwarder;
+pub use macos_accessibility::install_window_accessibility_forwarders as install_window_hit_test_forwarder;
 #[doc(hidden)]
 pub use measure::measurement_enabled;
 pub use measure::{Measure, measure, measure_if};
