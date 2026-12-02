@@ -200,7 +200,9 @@ jobs:
         shell: bash
         env:
           DEB_ARCH: ${{ matrix.deb_arch }}
-        run: bash release-workflow/.github/scripts/package-linux-native.sh "target/packages/patchfolio_${RELEASE_VERSION}_${DEB_ARCH}.deb"
+        run: |
+          bash release-workflow/.github/scripts/package-linux-native.sh \
+            "target/packages/patchfolio_${RELEASE_VERSION}_${DEB_ARCH}.deb" "$GITHUB_WORKSPACE"
 
       - name: Package NSIS, MSI, and ZIP with the Visual C++ runtime
         if: runner.os == 'Windows'

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 deb=$(realpath -- "${1:?请提供 Patchfolio 的 DEB 文件}")
+source_dir=${2:-.}
 version=$(dpkg-deb --field "$deb" Version)
 case $(dpkg-deb --field "$deb" Architecture) in
   amd64) package_arch=x86_64 ;;
@@ -19,6 +20,8 @@ trap 'rm -rf -- "$build_dir"' EXIT
 mkdir -p "$build_dir/arch" "$build_dir/out"
 dpkg-deb --extract "$deb" "$build_dir/payload"
 
+install -Dm644 -- "$source_dir/LICENSE" "$build_dir/payload/usr/share/licenses/patchfolio/LICENSE"
+
 cat > "$build_dir/patchfolio.spec" <<'SPEC'
 # The prebuilt ELF is already in its final form. Keep it intact in the RPM.
 %global __spec_install_post %{nil}
@@ -28,7 +31,7 @@ Name: patchfolio
 Version: %{patchfolio_version}
 Release: 1
 Summary: Desktop Git history and diff viewer
-License: LicenseRef-Unspecified
+License: Apache-2.0
 Requires: git >= 2.43
 Requires: libvulkan.so.1()(64bit)
 Requires: libEGL.so.1()(64bit)
@@ -49,6 +52,8 @@ cp -R --preserve=mode,timestamps "%{patchfolio_payload}/." "%{buildroot}/"
 %{_datadir}/icons/hicolor/*/apps/patchfolio.png
 %dir %{_datadir}/doc/patchfolio
 %license %{_datadir}/doc/patchfolio/*.txt
+%dir %{_datadir}/licenses/patchfolio
+%license %{_datadir}/licenses/patchfolio/LICENSE
 SPEC
 
 rpmbuild -bb --target "$package_arch" --define "_topdir $build_dir/rpm" \
@@ -60,7 +65,7 @@ cat >> "$build_dir/arch/PKGBUILD" <<'PKGBUILD'
 pkgname=patchfolio
 pkgrel=1
 pkgdesc='Desktop Git history and diff viewer'
-license=('LicenseRef-Unspecified')
+license=('Apache-2.0')
 depends=('git>=2.43' 'glibc>=2.39' gcc-libs libxcb libxkbcommon libxkbcommon-x11
          wayland libglvnd vulkan-icd-loader)
 options=('!strip' '!debug')
