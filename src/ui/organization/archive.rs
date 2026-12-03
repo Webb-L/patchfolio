@@ -310,6 +310,7 @@ impl Render for ArchiveView {
                     })
                 })
             });
+        let pending = progress.is_some();
         let feedback = progress
             .map(|text| (Role::Status, text))
             .or_else(|| self.feedback.clone());
@@ -317,35 +318,70 @@ impl Render for ArchiveView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(Label::new(self.tree.root_path.display().to_string()))
             .child(
-                Field::new()
-                    .label_fn(|_, _| Label::new(message("archive_revision")))
+                Label::new(
+                    dunce::simplified(&self.tree.root_path)
+                        .display()
+                        .to_string(),
+                )
+                .text_size(px(12.))
+                .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                row()
+                    .items_end()
                     .child(
-                        Input::new(&self.revision)
-                            .aria_label(message("archive_revision"))
-                            .disabled(!writable),
+                        div().min_w(px(220.)).flex_1().child(
+                            Field::new()
+                                .label_fn(|_, _| Label::new(message("archive_revision")))
+                                .child(
+                                    Input::new(&self.revision)
+                                        .aria_label(message("archive_revision"))
+                                        .disabled(!writable),
+                                ),
+                        ),
+                    )
+                    .child(
+                        Button::new("archive-resolve")
+                            .when(!format_ready, |button| button.primary())
+                            .when(format_ready, |button| button.outline())
+                            .label(message("archive_resolve"))
+                            .track_focus(&self.resolve_focus)
+                            .disabled(!writable || reading || revision.trim().is_empty())
+                            .on_click(cx.listener(|this, _, w, cx| this.resolve(w, cx))),
                     ),
             )
-            .child(
-                row().child(
-                    Button::new("archive-resolve")
-                        .outline()
-                        .label(message("archive_resolve"))
-                        .track_focus(&self.resolve_focus)
-                        .disabled(!writable || reading || revision.trim().is_empty())
-                        .on_click(cx.listener(|this, _, w, cx| this.resolve(w, cx))),
-                ),
-            )
             .when_some(self.version.as_ref(), |this, version| {
-                let commit = format!("{}  {}", message("archive_commit"), version.commit_id());
-                this.child(Label::new(commit).id("archive-commit"))
+                this.child(
+                    div()
+                        .id("archive-commit")
+                        .role(Role::Group)
+                        .aria_label(format!(
+                            "{}  {}",
+                            message("archive_commit"),
+                            version.commit_id()
+                        ))
+                        .min_w_0()
+                        .bg(cx.theme().muted)
+                        .px_3()
+                        .py_2()
+                        .child(
+                            Label::new(message("archive_commit"))
+                                .text_size(px(12.))
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            Label::new(version.commit_id().to_owned())
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_size(px(12.)),
+                        ),
+                )
             })
             .child(
                 row()
                     .child(
                         Button::new("archive-zip")
-                            .outline()
+                            .primary()
                             .label(message("archive_save_zip"))
                             .track_focus(&self.zip_focus)
                             .disabled(!format_ready)
@@ -367,12 +403,16 @@ impl Render for ArchiveView {
             .when_some(feedback, |this, (role, label)| {
                 this.child(
                     div()
-                        .id("archive-feedback")
-                        .role(role)
-                        .aria_label(label.clone())
+                        .id("archive-feedback-scroll")
                         .max_h((w.viewport_size().height - px(450.)).max(px(52.)))
                         .overflow_y_scrollbar()
-                        .child(Label::new(label)),
+                        .child(operation_feedback(
+                            "archive-feedback",
+                            role,
+                            label,
+                            pending,
+                            cx,
+                        )),
                 )
             })
             .child(

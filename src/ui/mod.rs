@@ -236,6 +236,7 @@ enum Page {
     Organization,
     Operations,
     Settings,
+    About,
 }
 
 enum Failure {
@@ -309,6 +310,7 @@ struct Workspace {
     failure: Option<Failure>,
     open_focus: FocusHandle,
     settings_focus: FocusHandle,
+    about_focus: FocusHandle,
     back_focus: FocusHandle,
 }
 
@@ -417,6 +419,7 @@ impl Workspace {
             page: Page::Workspace,
             open_focus,
             settings_focus: cx.focus_handle(),
+            about_focus: cx.focus_handle(),
             back_focus: cx.focus_handle(),
         }
     }
@@ -468,9 +471,11 @@ impl Workspace {
             view.update(cx, |view, cx| view.cancel_bundle_reads(cx));
         }
         let focus = match (self.page, page) {
+            (Page::About, Page::Settings) => &self.about_focus,
             (
                 _,
                 Page::Settings
+                | Page::About
                 | Page::RepositoryActions
                 | Page::ActionTarget
                 | Page::Operations
@@ -516,21 +521,23 @@ impl Workspace {
             self.created = None;
             self.queue_session_save(cx);
         }
-        if self.page == Page::Operations {
-            self.show(self.operations_back, w, cx);
-            if self.page == Page::RepositoryActions
-                && let Some(actions) = &self.actions
-            {
-                actions.update(cx, |form, cx| {
-                    form.reload(cx);
-                    form.reload_workflow(cx);
-                });
+        match self.page {
+            Page::Operations => {
+                self.show(self.operations_back, w, cx);
+                if self.page == Page::RepositoryActions
+                    && let Some(actions) = &self.actions
+                {
+                    actions.update(cx, |form, cx| {
+                        form.reload(cx);
+                        form.reload_workflow(cx);
+                    });
+                }
+                if let Some(focus) = self.operations_focus.take() {
+                    w.focus(&focus, cx);
+                }
             }
-            if let Some(focus) = self.operations_focus.take() {
-                w.focus(&focus, cx);
-            }
-        } else {
-            self.show(Page::Workspace, w, cx);
+            Page::About => self.show(Page::Settings, w, cx),
+            _ => self.show(Page::Workspace, w, cx),
         }
     }
 
@@ -1105,6 +1112,69 @@ impl Workspace {
                     )
                 },
             ))
+            .child(
+                h_flex().child(
+                    Button::new("open-about")
+                        .outline()
+                        .icon(IconName::Info)
+                        .label(message("about_patchfolio"))
+                        .track_focus(&self.about_focus)
+                        .on_click(cx.listener(|this, _, w, cx| this.show(Page::About, w, cx))),
+                ),
+            )
+            .overflow_y_scrollbar()
+    }
+
+    fn about_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let version = t!("about_version", version = env!("CARGO_PKG_VERSION")).into_owned();
+        div()
+            .id("about-page")
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(440.))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_3()
+                            .child(img(icons::APP_ICON_PATH).size(px(40.)).flex_shrink_0())
+                            .child(
+                                div()
+                                    .child(heading("about-title", "about_patchfolio"))
+                                    .child(
+                                        Label::new(version).text_color(cx.theme().muted_foreground),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .pt_3()
+                            .gap_3()
+                            .child(Label::new(message("about_license")))
+                            .child(Label::new(env!("CARGO_PKG_LICENSE"))),
+                    )
+                    .when_some(
+                        crate::release_notifications::releases_page(),
+                        |page, url| {
+                            page.child(
+                                h_flex().child(
+                                    Button::new("about-releases")
+                                        .outline()
+                                        .label(message("about_releases"))
+                                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                                ),
+                            )
+                        },
+                    ),
+            )
             .overflow_y_scrollbar()
     }
 
@@ -1385,12 +1455,14 @@ impl Render for Workspace {
             (Page::Workspace, None) if self.active_folder().is_some() => self
                 .active_folder()
                 .map(|folder| folder.update(cx, |view, cx| view.status(window, cx))),
-            (Page::Workspace | Page::Settings | Page::ActionTarget, feedback) => Some(
-                feedback
-                    .unwrap_or_else(|| panel_feedback(None, None))
-                    .px_3()
-                    .into_any_element(),
-            ),
+            (Page::Workspace | Page::Settings | Page::About | Page::ActionTarget, feedback) => {
+                Some(
+                    feedback
+                        .unwrap_or_else(|| panel_feedback(None, None))
+                        .px_3()
+                        .into_any_element(),
+                )
+            }
             (_, feedback) => feedback.map(|bar| bar.px_3().into_any_element()),
         };
         let release_notice = self.release_notice(cx);
@@ -1460,6 +1532,7 @@ impl Render for Workspace {
                 Page::Settings => self
                     .settings_view(window.viewport_size().height < px(480.), cx)
                     .into_any_element(),
+                Page::About => self.about_view(cx).into_any_element(),
                 Page::Operations => self
                     .operations
                     .clone()

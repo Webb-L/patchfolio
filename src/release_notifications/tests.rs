@@ -37,6 +37,10 @@ fn validated_source_builds_official_urls() {
         "https://api.github.com/repos/Example-Org/Patchfolio.dev_1/releases"
     );
     assert_eq!(
+        repo.releases_page().unwrap().as_str(),
+        "https://github.com/Example-Org/Patchfolio.dev_1/releases"
+    );
+    assert_eq!(
         repo.release_url(&version("0.1.10")).unwrap().as_str(),
         "https://github.com/Example-Org/Patchfolio.dev_1/releases/tag/v0.1.10"
     );

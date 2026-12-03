@@ -77,8 +77,8 @@ impl MaintenanceView {
         let focus = view.update(cx, |this, cx| {
             for (index, focus) in this.task_focus.iter().enumerate() {
                 cx.on_focus(focus, w, move |this, _, cx| {
-                    // The shared directory heading and path precede the actionable rows.
-                    this.scope_scroll.scroll_to_item(index + 2);
+                    // The shared directory and registered worktrees occupy the first item.
+                    this.scope_scroll.scroll_to_item(index + 1);
                     cx.notify();
                 })
                 .detach();
@@ -295,6 +295,57 @@ impl Render for MaintenanceView {
             .display()
             .to_string()
             .into();
+        let mut scope = div()
+            .id("maintenance-repository-scope")
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading(
+                "maintenance-repository-heading",
+                "maintenance_repository",
+            ))
+            .child(
+                Label::new(path)
+                    .id("maintenance-repository-path")
+                    .text_size(px(13.))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .when_some(repository_block, |scope, block| {
+                scope.child(operation_feedback(
+                    "maintenance-repository-block",
+                    Role::Status,
+                    block_text(block),
+                    false,
+                    cx,
+                ))
+            })
+            .when_some(notice, |scope, (role, text)| {
+                scope.child(operation_feedback(
+                    "maintenance-read-error",
+                    role,
+                    text,
+                    false,
+                    cx,
+                ))
+            });
+        if let Some(state) = state {
+            scope = scope.child(
+                div()
+                    .id("maintenance-worktrees")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(heading(
+                        "maintenance-worktrees-heading",
+                        "maintenance_worktrees",
+                    ))
+                    .children(state.worktrees().iter().map(|entry| {
+                        let key = ElementId::Path(entry.path.clone().into());
+                        Label::new(worktree_text(entry)).id(key).text_size(px(13.))
+                    })),
+            );
+        }
         let ring = cx.theme().ring;
         let mut body = div()
             .id("maintenance-body")
@@ -313,18 +364,7 @@ impl Render for MaintenanceView {
             .overflow_y_scroll()
             .track_scroll(&self.scope_scroll)
             .on_key_down(cx.listener(|this, event, w, cx| this.scroll_scope(event, w, cx)))
-            .child(heading(
-                "maintenance-repository-heading",
-                "maintenance_repository",
-            ))
-            .child(Label::new(path).id("maintenance-repository-path"))
-            .when_some(repository_block, |body, block| {
-                body.child(feedback(
-                    "maintenance-repository-block",
-                    Role::Status,
-                    block_text(block),
-                ))
-            });
+            .child(scope);
         for (index, task) in MaintenanceTask::ALL.into_iter().enumerate() {
             let (name, effect) = task_text(task);
             let blocker = state.and_then(|state| state.blocker(task));
@@ -338,55 +378,55 @@ impl Render for MaintenanceView {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .items_start()
-                    .gap_1()
+                    .gap_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
                     .child(
-                        Button::new("maintenance-run")
-                            .outline()
-                            .label(message(name))
-                            .track_focus(&self.task_focus[index])
-                            .loading(active.is_some())
-                            .disabled(!self.ready() || state.is_none() || blocker.is_some())
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| this.confirm(index, w, cx)),
+                        row()
+                            .gap_3()
+                            .child(
+                                Button::new("maintenance-run")
+                                    .outline()
+                                    .label(message(name))
+                                    .track_focus(&self.task_focus[index])
+                                    .loading(active.is_some())
+                                    .disabled(!self.ready() || state.is_none() || blocker.is_some())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.confirm(index, w, cx)
+                                    })),
+                            )
+                            .child(
+                                Label::new(message(effect))
+                                    .id(effect)
+                                    .min_w(px(220.))
+                                    .flex_1()
+                                    .text_size(px(13.))
+                                    .text_color(cx.theme().muted_foreground),
                             ),
-                    )
-                    .child(
-                        Label::new(message(effect))
-                            .id(effect)
-                            .text_color(cx.theme().muted_foreground),
                     )
                     .when_some(
                         blocker.filter(|_| repository_block.is_none()),
                         |row, block| {
-                            row.child(feedback(
+                            row.child(operation_feedback(
                                 "maintenance-task-block",
                                 Role::Status,
                                 block_text(block),
+                                false,
+                                cx,
                             ))
                         },
                     )
                     .when_some(report, |row, (role, text)| {
-                        row.child(feedback("maintenance-task-result", role, text))
+                        row.child(operation_feedback(
+                            "maintenance-task-result",
+                            role,
+                            text,
+                            false,
+                            cx,
+                        ))
                     }),
             );
-        }
-        if let Some(state) = state {
-            let mut worktrees = div()
-                .id("maintenance-worktrees")
-                .flex_shrink_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(heading(
-                    "maintenance-worktrees-heading",
-                    "maintenance_worktrees",
-                ));
-            for entry in state.worktrees() {
-                let key = ElementId::Path(entry.path.clone().into());
-                worktrees = worktrees.child(Label::new(worktree_text(entry)).id(key));
-            }
-            body = body.child(worktrees);
         }
         div()
             .flex()
@@ -394,7 +434,7 @@ impl Render for MaintenanceView {
             .gap_2()
             .max_h((w.viewport_size().height - px(180.)).max(px(160.)))
             .child(body.vertical_scrollbar(&self.scope_scroll))
-            .child(panel_feedback(progress, notice))
+            .child(panel_feedback(progress, None))
             .child(
                 row()
                     .justify_end()
@@ -419,10 +459,6 @@ impl Render for MaintenanceView {
                     ),
             )
     }
-}
-
-fn feedback(id: &'static str, role: Role, text: SharedString) -> impl IntoElement {
-    div().id(id).role(role).aria_label(text.clone()).child(text)
 }
 
 fn worktree_text(entry: &MaintenanceWorktree) -> String {

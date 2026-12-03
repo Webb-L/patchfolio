@@ -81,6 +81,10 @@ impl<'a> ReleaseRepository<'a> {
         Url::parse(&format!("https://api.github.com/repos/{}/releases", self.0))
     }
 
+    fn releases_page(&self) -> Result<Url, url::ParseError> {
+        Url::parse(&format!("https://github.com/{}/releases", self.0))
+    }
+
     fn release_url(&self, version: &ReleaseVersion) -> Result<Url, url::ParseError> {
         Url::parse(&format!(
             "https://github.com/{}/releases/tag/v{}",
@@ -100,6 +104,12 @@ struct ReleaseEntry {
 struct ReleasePage {
     entries: Vec<ReleaseEntry>,
     next: Option<u64>,
+}
+
+pub(crate) fn releases_page() -> Option<Url> {
+    ReleaseRepository::parse(RELEASE_REPOSITORY?)?
+        .releases_page()
+        .ok()
 }
 
 pub(crate) fn check_for_update() -> Option<Release> {

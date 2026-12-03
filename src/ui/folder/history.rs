@@ -493,7 +493,13 @@ impl FolderView {
         cx.notify();
     }
 
-    fn open_range_diff(&mut self, tree: Worktree, w: &mut Window, cx: &mut Context<Self>) {
+    fn open_range_diff(
+        &mut self,
+        tree: Worktree,
+        entry: &FocusHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(member) = self
             .members
             .iter_mut()
@@ -524,22 +530,33 @@ impl FolderView {
             .detach();
             dialog
         });
+        w.focus(entry, cx);
         RangeDiffView::open(dialog.clone(), w, cx);
     }
 
-    fn range_diff_button(&self, compact: bool, cx: &Context<Self>) -> AnyElement {
+    fn range_diff_button(
+        &self,
+        compact: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let label = message("range_diff");
+        let focus = w
+            .use_keyed_state("range-diff-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
         let button = Button::new("range-diff")
             .ghost()
             .small()
             .icon(IconName::Replace)
             .when(!compact, |button| button.label(label.clone()))
             .accessibility_label(label.clone())
-            .tooltip(label);
+            .tooltip(label)
+            .track_focus(&focus);
         if let Some(tree) = self.action_target() {
             return button
                 .on_click(cx.listener(move |this, _, w, cx| {
-                    this.open_range_diff(tree.clone(), w, cx);
+                    this.open_range_diff(tree.clone(), &focus, w, cx);
                 }))
                 .into_any_element();
         }
@@ -554,10 +571,12 @@ impl FolderView {
                 for (tree, _) in folder.read(cx).targets() {
                     let tree = tree.clone();
                     let view = view.clone();
+                    let focus = focus.clone();
                     let path = dunce::simplified(&tree.root_path).display().to_string();
                     menu = menu.item(PopupMenuItem::new(path).on_click(move |_, w, cx| {
-                        let _ =
-                            view.update(cx, |this, cx| this.open_range_diff(tree.clone(), w, cx));
+                        let _ = view.update(cx, |this, cx| {
+                            this.open_range_diff(tree.clone(), &focus, w, cx)
+                        });
                     }));
                 }
                 menu
@@ -762,7 +781,7 @@ impl FolderView {
                     )
                     .child(self.quick_buttons(compact, cx))
                     .child(self.path_search_button(cx))
-                    .child(self.range_diff_button(compact, cx))
+                    .child(self.range_diff_button(compact, w, cx))
                     .child(
                         Button::new("graph-position")
                             .small()

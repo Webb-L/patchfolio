@@ -1,4 +1,4 @@
-use super::{Organization, button, confirm_target, message, row, section};
+use super::{Organization, button, confirm_target, heading, message, operation_feedback, row};
 use crate::{
     git::{
         GitError,
@@ -9,8 +9,8 @@ use crate::{
 };
 use gpui_kit::{
     component::{
-        Disableable, Sizable,
-        button::ButtonVariants,
+        ActiveTheme, Disableable, Sizable,
+        button::{Button, ButtonVariants},
         input::{InputEvent, InputState},
         label::Label,
         scroll::ScrollableElement,
@@ -379,21 +379,32 @@ impl Organization {
     pub(super) fn bundle_controls(&self, cx: &Context<Self>) -> impl IntoElement {
         let state = &self.bundle;
         let blocked = self.loading || self.running || self.load_error.is_some();
-        let layout = section("organize-bundle", "bundle_title", cx).child(
-            row()
-                .child(
-                    button("bundle-export-entry", "bundle_export")
-                        .track_focus(&state.export_focus)
-                        .disabled(blocked)
-                        .on_click(cx.listener(|this, _, w, cx| this.open_bundle_export(w, cx))),
-                )
-                .child(
-                    button("bundle-import-entry", "bundle_import")
-                        .track_focus(&state.import_focus)
-                        .disabled(blocked)
-                        .on_click(cx.listener(|this, _, w, cx| this.open_bundle_import(w, cx))),
-                ),
-        );
+        let layout = div()
+            .id("organize-bundle")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .mt_1()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                row()
+                    .gap_3()
+                    .child(heading("organize-bundle-title", "bundle_title"))
+                    .child(
+                        button("bundle-export-entry", "bundle_export")
+                            .track_focus(&state.export_focus)
+                            .disabled(blocked)
+                            .on_click(cx.listener(|this, _, w, cx| this.open_bundle_export(w, cx))),
+                    )
+                    .child(
+                        button("bundle-import-entry", "bundle_import")
+                            .track_focus(&state.import_focus)
+                            .disabled(blocked)
+                            .on_click(cx.listener(|this, _, w, cx| this.open_bundle_import(w, cx))),
+                    ),
+            );
         let layout = if let Some(phase) = state.phase {
             let stop_requested = state
                 .stop
@@ -457,19 +468,26 @@ impl Organization {
                             blocked,
                             cx,
                         ))
-                        .child(Label::new(message("bundle_disclosure")))
                         .child(
-                            row()
-                                .child(
-                                    button("bundle-choose-output", "bundle_choose_output")
-                                        .disabled(blocked || selected.is_empty())
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.choose_bundle_output(w, cx)
-                                        })),
-                                )
-                                .child(self.close_bundle_button(false, blocked, cx)),
+                            Label::new(message("bundle_disclosure"))
+                                .text_color(cx.theme().muted_foreground),
                         )
-                }),
+                })
+                .child(
+                    row()
+                        .when(!refs.is_empty(), |actions| {
+                            actions.child(
+                                Button::new("bundle-choose-output")
+                                    .primary()
+                                    .label(message("bundle_choose_output"))
+                                    .disabled(blocked || selected.is_empty())
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.choose_bundle_output(w, cx)
+                                    })),
+                            )
+                        })
+                        .child(self.close_bundle_button(false, blocked, cx)),
+                ),
             Some(Panel::Import {
                 preview,
                 selected,
@@ -500,7 +518,9 @@ impl Organization {
                     .child(
                         row()
                             .child(
-                                button("bundle-confirm-import", "bundle_review_import")
+                                Button::new("bundle-confirm-import")
+                                    .primary()
+                                    .label(message("bundle_review_import"))
                                     .disabled(
                                         blocked
                                             || selected.is_none()
@@ -516,13 +536,7 @@ impl Organization {
             None => layout,
         };
         layout.when_some(state.result.clone(), |layout, (role, text)| {
-            layout.child(
-                div()
-                    .id("bundle-result")
-                    .role(role)
-                    .aria_label(text.clone())
-                    .child(Label::new(text)),
-            )
+            layout.child(operation_feedback("bundle-result", role, text, false, cx))
         })
     }
 
@@ -538,15 +552,41 @@ impl Organization {
             .flex()
             .flex_col()
             .gap_1()
-            .max_h(px(168.))
+            .max_h(px(204.))
             .overflow_y_scrollbar()
             .children(refs.iter().enumerate().map(|(index, reference)| {
                 let active = selected(reference);
                 let display = ref_label(reference);
                 let reference = reference.clone();
-                button(("bundle-ref", index), "bundle_select_source")
+                Button::new(("bundle-ref", index))
                     .ghost()
-                    .label(display)
+                    .w_full()
+                    .h(px(46.))
+                    .justify_start()
+                    .accessibility_label(display.clone())
+                    .tooltip(display)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Label::new(reference.name.to_string_lossy().into_owned())
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate(),
+                            )
+                            .child(
+                                Label::new(reference.object_id.clone())
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate(),
+                            ),
+                    )
                     .toggled(active)
                     .disabled(blocked)
                     .when(index == 0, |button| {

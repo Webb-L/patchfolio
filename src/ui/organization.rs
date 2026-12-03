@@ -13,14 +13,17 @@ use crate::git::{
 use gpui_kit::{
     base::Toolbar,
     component::{
-        ActiveTheme, Disableable, Sizable,
+        ActiveTheme, Disableable, Icon, IconName, Sizable,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         form::Field,
         group_box::GroupBox,
         input::{Input, InputEvent, InputState},
         label::Label,
         menu::PopupMenuItem,
         scroll::ScrollableElement,
+        spinner::Spinner,
+        tooltip::Tooltip,
     },
     prelude::*,
     *,
@@ -397,7 +400,7 @@ fn path_lines(paths: &[PathBuf]) -> String {
 }
 
 fn button(id: impl Into<ElementId>, key: &'static str) -> Button {
-    Button::new(id).small().outline().label(message(key))
+    Button::new(id).outline().label(message(key))
 }
 
 fn section(id: &'static str, key: &'static str, cx: &App) -> GroupBox {
@@ -422,6 +425,44 @@ fn row() -> Div {
     div().flex().flex_wrap().gap_2().items_center()
 }
 
+fn operation_feedback(
+    id: &'static str,
+    role: Role,
+    text: SharedString,
+    pending: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let (background, icon, color) = if role == Role::Alert {
+        (
+            theme.danger_foreground.opacity(0.09),
+            IconName::TriangleAlert,
+            theme.danger_foreground,
+        )
+    } else {
+        (theme.muted, IconName::Info, theme.muted_foreground)
+    };
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(text.clone())
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .gap_2()
+        .rounded_md()
+        .bg(background)
+        .px_3()
+        .py_2()
+        .child(div().flex_shrink_0().child(if pending {
+            Spinner::new().small().into_any_element()
+        } else {
+            Icon::new(icon).small().text_color(color).into_any_element()
+        }))
+        .child(Label::new(text).min_w_0().text_size(px(13.)))
+}
+
 impl Render for Organization {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.loading || self.running;
@@ -443,36 +484,75 @@ impl Render for Organization {
                 ),
             })
         };
-        let footer = panel_feedback(busy.then(|| message("organize_busy")), notice).px_4();
-        let page = div().size_full().min_h_0().flex().flex_col();
-        let content = div()
-            .id("organize")
-            .flex_1()
-            .min_h_0()
+        let column = || div().w_full().max_w(px(1040.)).mx_auto().px_4();
+        let path: SharedString = dunce::simplified(&self.tree.root_path)
+            .display()
+            .to_string()
+            .into();
+        let header = div()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                column()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .py_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(heading("organize-title", "organize"))
+                            .child(
+                                div()
+                                    .id("organize-worktree-context")
+                                    .min_w_0()
+                                    .tooltip({
+                                        let path = path.clone();
+                                        move |w, cx| Tooltip::new(path.clone()).build(w, cx)
+                                    })
+                                    .child(
+                                        Label::new(path)
+                                            .text_color(cx.theme().muted_foreground)
+                                            .text_size(px(12.))
+                                            .truncate(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        button("organize-reload", "refresh")
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                    ),
+            );
+        let footer = panel_feedback(busy.then(|| message("organize_busy")), notice)
+            .w_full()
+            .max_w(px(1040.))
+            .mx_auto()
+            .px_4();
+        let page = div().size_full().min_h_0().flex().flex_col().child(header);
+        let body = div().id("organize").flex_1().min_h_0();
+        let content = column()
+            .id("organize-content")
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
-            .child(heading("organize-title", "organize"))
-            .child(Label::new(
-                dunce::simplified(&self.tree.root_path)
-                    .display()
-                    .to_string(),
-            ))
+            .gap_5()
+            .py_4()
             .child(
-                button("organize-reload", "refresh")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                section("organize-exchange", "organize_exchange", cx)
+                    .child(
+                        row()
+                            .child(self.archive_button(w, cx))
+                            .child(self.maintenance_button(w, cx)),
+                    )
+                    .child(self.bundle_controls(cx)),
             );
-        let content = content
-            .child(
-                row()
-                    .child(self.archive_button(w, cx))
-                    .child(self.maintenance_button(w, cx)),
-            )
-            .child(self.bundle_controls(cx));
         let Some(model) = &self.snapshot else {
-            return page.child(content.overflow_y_scrollbar()).child(footer);
+            return page
+                .child(body.child(content).overflow_y_scrollbar())
+                .child(footer);
         };
 
         let files = section("organize-files", "organize_files", cx).child(
@@ -482,20 +562,30 @@ impl Render for Organization {
             .id("organize-changed-paths")
             .flex()
             .flex_col()
-            .max_h(px(160.));
-        for (i, path) in model.paths.iter().enumerate() {
-            let label = path.display().to_string();
+            .max_h(px(160.))
+            .p_1();
+        for path in &model.paths {
+            let label: SharedString = path.display().to_string().into();
             let path = path.clone();
             changed_paths = changed_paths.child(
-                Button::new(("organize-path", i))
+                Checkbox::new(ElementId::Path(path.clone().into()))
                     .small()
-                    .ghost()
-                    .label(label)
-                    .toggled(self.selected.contains(&path))
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(32.))
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .accessibility_label(label.clone())
+                    .tooltip(label.clone())
+                    .child(Label::new(label).min_w_0().truncate())
+                    .checked(self.selected.contains(&path))
                     .disabled(blocked)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.selected.remove(&path) {
+                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                        if *checked {
                             this.selected.insert(path.clone());
+                        } else {
+                            this.selected.remove(&path);
                         }
                         cx.notify();
                     })),
@@ -737,24 +827,26 @@ impl Render for Organization {
                     .child(self.field(&self.target, "repo_start")),
             )
             .child(
-                button("organize-tag-create", "organize_tag_create")
-                    .disabled(blocked || self.tag.read(cx).value().is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let name = this.tag.read(cx).value();
-                        let start = this.target.read(cx).value();
-                        this.run(
-                            Action::Ref(RefAction::CreateTag {
-                                name: name.as_str().into(),
-                                start: if start.is_empty() {
-                                    "HEAD".into()
-                                } else {
-                                    start.as_str().into()
-                                },
-                            }),
-                            name.to_string(),
-                            cx,
-                        );
-                    })),
+                row().child(
+                    button("organize-tag-create", "organize_tag_create")
+                        .disabled(blocked || self.tag.read(cx).value().is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let name = this.tag.read(cx).value();
+                            let start = this.target.read(cx).value();
+                            this.run(
+                                Action::Ref(RefAction::CreateTag {
+                                    name: name.as_str().into(),
+                                    start: if start.is_empty() {
+                                        "HEAD".into()
+                                    } else {
+                                        start.as_str().into()
+                                    },
+                                }),
+                                name.to_string(),
+                                cx,
+                            );
+                        })),
+                ),
             );
         for (i, tag) in model.refs.tags().enumerate() {
             let tag = tag.to_owned();
@@ -808,21 +900,23 @@ impl Render for Organization {
                     .child(self.field(&self.branch, "organize_branch_optional")),
             )
             .child(
-                button("organize-worktree-create", "organize_worktree_create")
-                    .disabled(blocked || self.destination.read(cx).value().is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let path = PathBuf::from(this.destination.read(cx).value().as_str());
-                        let name = this.branch.read(cx).value();
-                        let detail = path.display().to_string();
-                        this.run(
-                            Action::Worktree(WorktreeAction::Create {
-                                path,
-                                branch: (!name.is_empty()).then(|| name.as_str().into()),
-                            }),
-                            detail,
-                            cx,
-                        );
-                    })),
+                row().child(
+                    button("organize-worktree-create", "organize_worktree_create")
+                        .disabled(blocked || self.destination.read(cx).value().is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let path = PathBuf::from(this.destination.read(cx).value().as_str());
+                            let name = this.branch.read(cx).value();
+                            let detail = path.display().to_string();
+                            this.run(
+                                Action::Worktree(WorktreeAction::Create {
+                                    path,
+                                    branch: (!name.is_empty()).then(|| name.as_str().into()),
+                                }),
+                                detail,
+                                cx,
+                            );
+                        })),
+                ),
             );
         for (i, managed) in model.worktrees.entries.iter().enumerate() {
             let entry = &managed.entry;
@@ -933,12 +1027,14 @@ impl Render for Organization {
             }));
         }
         page.child(
-            content
-                .child(files.child(changed_paths.overflow_y_scrollbar()))
-                .child(saved)
-                .child(tags)
-                .child(worktrees)
-                .overflow_y_scrollbar(),
+            body.child(
+                content
+                    .child(files.child(changed_paths.overflow_y_scrollbar()))
+                    .child(saved)
+                    .child(tags)
+                    .child(worktrees),
+            )
+            .overflow_y_scrollbar(),
         )
         .child(footer)
     }

@@ -17,9 +17,9 @@ use crate::git::{
     },
 };
 use gpui_kit::{
-    base::Toolbar,
+    base::{Toolbar, ToolbarGroup},
     component::{
-        Disableable, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         form::Field as FormField,
@@ -27,6 +27,7 @@ use gpui_kit::{
         label::Label,
         pagination::Pagination,
         scroll::ScrollableElement,
+        tooltip::Tooltip,
     },
     prelude::*,
     *,
@@ -62,21 +63,24 @@ enum Action {
 }
 
 impl Action {
-    const ALL: [Self; 14] = [
-        Self::Init,
-        Self::Clone,
-        Self::Create,
-        Self::Switch,
-        Self::Rename,
-        Self::Delete,
-        Self::Add,
-        Self::Edit,
-        Self::Remove,
-        Self::Fetch,
-        Self::Pull,
-        Self::Push,
-        Self::Submodules,
-        Self::Sparse,
+    const GROUPS: [(&str, &[Self]); 4] = [
+        ("worktree", &[Self::Submodules, Self::Sparse]),
+        ("repo_group_repository", &[Self::Init, Self::Clone]),
+        (
+            "repo_group_branches",
+            &[Self::Create, Self::Switch, Self::Rename, Self::Delete],
+        ),
+        (
+            "repo_group_remotes",
+            &[
+                Self::Add,
+                Self::Edit,
+                Self::Remove,
+                Self::Fetch,
+                Self::Pull,
+                Self::Push,
+            ],
+        ),
     ];
 
     fn key(self) -> &'static str {
@@ -283,28 +287,71 @@ impl Workspace {
 
     pub(super) fn action_targets(&self, cx: &Context<Self>) -> impl IntoElement {
         let mut list = div()
-            .id("action-targets")
+            .w_full()
+            .max_w(px(800.))
+            .mx_auto()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_4()
-            .max_w(px(720.))
-            .child(heading("action-target-heading", "switch_action_target"));
+            .p_5()
+            .child(
+                div()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(heading("action-target-heading", "switch_action_target")),
+            );
         if let Some(folder) = self.active_folder() {
             for (i, (tree, name)) in folder.read(cx).targets().enumerate() {
                 let tree = tree.clone();
                 let path = dunce::simplified(&tree.root_path).display().to_string();
                 let click = tree.clone();
                 let button = Button::new(("action-target", i))
-                    .outline()
-                    .label(name.to_owned())
+                    .ghost()
+                    .w_full()
+                    .h_auto()
+                    .min_h(px(56.))
+                    .px_2()
+                    .py_2()
+                    .child(
+                        div()
+                            .flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap_3()
+                            .child(div().flex_none().child(Icon::new(IconName::Folder)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(name.to_owned()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(path.clone()),
+                                    ),
+                            )
+                            .child(div().flex_none().child(Icon::new(IconName::ChevronRight))),
+                    )
                     .tooltip(path.clone())
                     .accessibility_label(path.clone())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.activate_action_target(&click, w, cx);
                     }));
                 let view = cx.entity().downgrade();
-                list = list.child(attach(button, move |menu, _, _| {
+                let row = attach(button, move |menu, _, _| {
                     let tree = tree.clone();
                     menu.item(target_item(
                         message("switch_action_target"),
@@ -313,10 +360,22 @@ impl Workspace {
                         move |this, w, cx| this.activate_action_target(&tree, w, cx),
                     ))
                     .item(copy_item(message("menu_copy_path"), path.clone()))
-                }));
+                });
+                list = list.child(
+                    div()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(row),
+                );
             }
         }
-        list.overflow_y_scrollbar()
+        div()
+            .id("action-targets")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(list)
+            .overflow_y_scrollbar()
     }
 
     fn manage_tree(&mut self, tree: Option<Worktree>, w: &mut Window, cx: &mut Context<Self>) {
@@ -469,16 +528,11 @@ impl RepositoryActions {
             })
             .detach();
         }
-        for focus in [&this.sparse.entry_focus, &this.sparse.reload_focus]
-            .into_iter()
-            .chain(&this.sparse.action_focus)
-        {
-            cx.on_focus(focus, w, |this, _, cx| {
-                this.sparse.scroll.scroll_to_top_of_item(0);
-                cx.notify();
-            })
-            .detach();
-        }
+        cx.on_focus(&this.sparse.entry_focus, w, |this, _, cx| {
+            this.sparse.scroll.scroll_to_top_of_item(0);
+            cx.notify();
+        })
+        .detach();
         this.choose(action, w, cx);
         this.reload(cx);
         this
@@ -932,6 +986,7 @@ impl RepositoryActions {
         }
         toolbar = toolbar.child(
             Button::new("reload-submodules")
+                .ghost()
                 .label(message("repo_reload"))
                 .disabled(running || loading)
                 .on_click(cx.listener(|this, _, _, cx| this.reload_submodules(cx))),
@@ -940,6 +995,7 @@ impl RepositoryActions {
             let stop = stop.clone();
             toolbar = toolbar.child(
                 Button::new("stop-submodules")
+                    .primary()
                     .label(message("submodule_stop"))
                     .track_focus(&submodules.stop_focus)
                     .disabled(stop.load(Ordering::Acquire))
@@ -949,9 +1005,7 @@ impl RepositoryActions {
                     })),
             );
         }
-        panel = panel
-            .child(heading("submodule-heading", "submodules"))
-            .child(toolbar);
+        panel = panel.child(heading("submodule-heading", "submodules"));
         if let Some(error) = &submodules.error {
             panel = panel.child(submodule_feedback(
                 "submodules-error",
@@ -982,8 +1036,13 @@ impl RepositoryActions {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(
                         Checkbox::new(("select-submodule", index))
+                            .min_h(px(32.))
+                            .py_2()
                             .label(path.display().to_string())
                             .accessibility_label(
                                 t!("submodule_select", path = path.display()).into_owned(),
@@ -999,9 +1058,9 @@ impl RepositoryActions {
                                 cx.notify();
                             })),
                     )
-                    .child(Label::new(address))
-                    .child(Label::new(recorded))
-                    .child(Label::new(state)),
+                    .child(Label::new(state).font_weight(FontWeight::MEDIUM))
+                    .child(repository_detail("submodule-address", address, cx))
+                    .child(repository_detail("submodule-recorded", recorded, cx)),
             );
         }
         for (index, (role, text)) in submodules.reports.iter().enumerate() {
@@ -1028,8 +1087,9 @@ impl RepositoryActions {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(panel.overflow_y_scrollbar())
-            .child(panel_feedback(progress, None).px_4())
+            .child(scroll_repository_column(panel))
+            .child(command_footer(toolbar, cx))
+            .child(repository_column().child(panel_feedback(progress, None).px_4()))
     }
 
     fn reload_sparse(&mut self, cx: &mut Context<Self>) {
@@ -1250,8 +1310,10 @@ impl RepositoryActions {
                     .into(),
             ));
             if let Some(source) = state.config_source() {
-                panel = panel.child(Label::new(
+                panel = panel.child(repository_detail(
+                    "sparse-config-source",
                     t!("sparse_config_source", path = source.display()).into_owned(),
+                    cx,
                 ));
             }
             match state.mode() {
@@ -1297,19 +1359,19 @@ impl RepositoryActions {
             toolbar = toolbar.child(
                 Button::new(key)
                     .label(message(key))
+                    .when(index == 0, |button| button.primary())
                     .track_focus(&view.action_focus[index])
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, w, cx| this.review_sparse(index, w, cx))),
             );
         }
-        panel = panel.child(
-            toolbar.child(
-                Button::new("reload-sparse")
-                    .label(message("refresh"))
-                    .track_focus(&view.reload_focus)
-                    .disabled(view.writing || loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.reload_sparse(cx))),
-            ),
+        toolbar = toolbar.child(
+            Button::new("reload-sparse")
+                .ghost()
+                .label(message("refresh"))
+                .track_focus(&view.reload_focus)
+                .disabled(view.writing || loading)
+                .on_click(cx.listener(|this, _, _, cx| this.reload_sparse(cx))),
         );
         if let Some(error) = &view.load_error {
             panel = panel.child(submodule_feedback(
@@ -1362,10 +1424,11 @@ impl RepositoryActions {
                     div()
                         .id(("sparse-directory-row", index))
                         .px_4()
-                        .pb_2()
                         .track_focus(&view.directory_focus[index - start])
                         .child(
                             Checkbox::new(("sparse-directory", index))
+                                .min_h(px(32.))
+                                .py_2()
                                 .label(path.display().to_string())
                                 .accessibility_label(
                                     t!("sparse_select", path = path.display()).into_owned(),
@@ -1398,7 +1461,7 @@ impl RepositoryActions {
             .flex()
             .flex_col()
             .child(
-                div()
+                repository_column()
                     .id("sparse-scroll")
                     .flex()
                     .flex_col()
@@ -1411,7 +1474,8 @@ impl RepositoryActions {
                     .children(directories)
                     .vertical_scrollbar(&view.scroll),
             )
-            .child(panel_feedback(progress, None).px_4())
+            .child(command_footer(toolbar, cx))
+            .child(repository_column().child(panel_feedback(progress, None).px_4()))
     }
 }
 
@@ -1488,6 +1552,40 @@ fn submodule_action_key(action: SubmoduleAction) -> &'static str {
         SubmoduleAction::Sync => "submodule_sync",
         SubmoduleAction::Update => "submodule_update",
     }
+}
+
+fn repository_column() -> Div {
+    div().w_full().max_w(px(1160.)).mx_auto()
+}
+
+fn scroll_repository_column(content: Stateful<Div>) -> Div {
+    repository_column()
+        .flex_1()
+        .min_h_0()
+        .child(content.size_full().overflow_y_scrollbar())
+}
+
+fn command_footer(toolbar: Toolbar, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().muted)
+        .child(repository_column().px_4().py_2().child(toolbar))
+}
+
+fn repository_detail(id: &'static str, text: String, cx: &App) -> Stateful<Div> {
+    let text: SharedString = text.into();
+    div()
+        .id(id)
+        .min_w_0()
+        .child(
+            Label::new(text.clone())
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .truncate(),
+        )
+        .tooltip(move |w, cx| Tooltip::new(text.clone()).build(w, cx))
 }
 
 fn submodule_feedback(id: impl Into<ElementId>, role: Role, detail: SharedString) -> Stateful<Div> {
@@ -1689,60 +1787,88 @@ pub(super) fn diagnostic(error: &GitError) -> String {
 impl Render for RepositoryActions {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let locked = self.running();
-        let mut panel = div()
-            .id("repository-action-page")
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
+        let header = div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .child(heading("repository-action-heading", "repository_actions"));
-        if let Some(tree) = &self.tree {
-            let owner = tree.clone();
-            panel = panel.child(Label::new(format!(
-                "{} · {}",
-                message("worktree"),
-                tree.root_path.display()
-            )));
-            panel = panel.child(
-                div().flex().child(
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(heading("repository-action-heading", "repository_actions"))
+            .when_some(self.tree.clone(), |header, owner| {
+                header.child(
                     Button::new("history-operations")
                         .label(message("git_operations"))
                         .disabled(locked)
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(OpenOperations::new(owner.clone()))
                         })),
-                ),
-            );
+                )
+            });
+        let mut panel = div()
+            .id("repository-action-page")
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .child(header);
+        if let Some(tree) = &self.tree {
+            panel = panel.child(repository_detail(
+                "repository-action-worktree",
+                format!("{} · {}", message("worktree"), tree.root_path.display()),
+                cx,
+            ));
             if tree.git_dir != tree.common_git_dir {
-                panel = panel.child(Label::new(format!(
-                    "{} · {}",
-                    message("repo_shared"),
-                    tree.common_git_dir.display()
-                )));
+                panel = panel.child(repository_detail(
+                    "repository-action-shared-repository",
+                    format!(
+                        "{} · {}",
+                        message("repo_shared"),
+                        tree.common_git_dir.display()
+                    ),
+                    cx,
+                ));
             }
         }
         let mut choices = Toolbar::new("repository-action-choices")
             .aria_label(message("repository_actions"))
             .flex()
             .flex_wrap()
-            .gap_2();
-        for action in Action::ALL
-            .into_iter()
-            .filter(|a| a.setup() || self.tree.is_some())
-        {
+            .items_start()
+            .gap_x_5()
+            .gap_y_3()
+            .pb_3()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        for (label, actions) in Action::GROUPS {
+            if self.tree.is_none() && !actions[0].setup() {
+                continue;
+            }
+            let mut buttons = div().flex().flex_wrap().gap_1();
+            for &action in actions {
+                buttons = buttons.child(
+                    Button::new(action.key())
+                        .label(message(action.key()))
+                        .when(action == Action::Sparse, |button| {
+                            button.track_focus(&self.sparse.entry_focus)
+                        })
+                        .selected(self.action == action)
+                        .toggled(self.action == action)
+                        .disabled(locked)
+                        .on_click(cx.listener(move |this, _, w, cx| this.choose(action, w, cx))),
+                );
+            }
             choices = choices.child(
-                Button::new(action.key())
-                    .label(message(action.key()))
-                    .when(action == Action::Sparse, |button| {
-                        button.track_focus(&self.sparse.entry_focus)
-                    })
-                    .selected(self.action == action)
-                    .toggled(self.action == action)
-                    .disabled(locked)
-                    .on_click(cx.listener(move |this, _, w, cx| this.choose(action, w, cx))),
+                ToolbarGroup::new(label)
+                    .label(message(label))
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .min_w_0()
+                    .max_w(relative(1.))
+                    .child(Label::new(message(label)).font_weight(FontWeight::MEDIUM))
+                    .child(buttons),
             );
         }
         panel = panel.child(choices);
@@ -2051,8 +2177,8 @@ impl Render for RepositoryActions {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(panel.overflow_y_scrollbar())
-            .child(footer)
+            .child(scroll_repository_column(panel))
+            .child(repository_column().child(footer))
     }
 }
 

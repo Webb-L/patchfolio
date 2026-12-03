@@ -13,7 +13,10 @@ use std::{
 };
 
 use gpui_kit::{
-    base::{Toolbar, actions::Confirm},
+    base::{
+        Toolbar,
+        actions::{Cancel, Confirm},
+    },
     component::{
         ActiveTheme, Disableable, Selectable, Sizable, WindowExt,
         alert::Alert,
@@ -38,7 +41,7 @@ use super::{LatestGitRead, message, panel_feedback};
 use crate::git::{
     GitError,
     diff::{Comparison, DiffLine, Endpoint, FileChange, FileDiff, FileStatus, Hunk},
-    history::range_diff::{Pair, PairStatus, RangeDiff, SeriesCommit},
+    history::range_diff::{PairStatus, RangeDiff, SeriesCommit},
     repository::Worktree,
 };
 
@@ -54,6 +57,7 @@ const RANGE_ENDPOINTS: [&str; 4] = [
     "range_diff_new_tip",
 ];
 const RANGE_DIFF_ROW_HEIGHT: Pixels = px(48.);
+const STACKED_RANGE_DIFF_WIDTH: Pixels = px(620.);
 
 pub(super) struct OpenRangeDiffCommit(pub String);
 
@@ -104,7 +108,7 @@ impl RangeDiffView {
         } else {
             state.inputs[0].read(cx).focus_handle(cx)
         };
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let closing = view.clone();
             let comparing = view.clone();
             dialog
@@ -122,7 +126,7 @@ impl RangeDiffView {
                     closing.update(cx, Self::cancel);
                 })
                 .child(view.clone())
-                .footer(range_diff_close())
+                .footer(view.read(cx).footer(&view, window))
         });
         window.on_next_frame(move |window, cx| {
             if window.has_active_dialog(cx) {
@@ -201,7 +205,7 @@ impl RangeDiffView {
         let count = pairs.len();
         let [old, new] = result.omitted_merges();
         let announcement: SharedString = t!("range_diff_count", count = count).into_owned().into();
-        let mut results = div()
+        let results = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -210,6 +214,7 @@ impl RangeDiffView {
                     .id("range-diff-status")
                     .role(Role::Status)
                     .aria_label(announcement.clone())
+                    .font_weight(FontWeight::MEDIUM)
                     .child(announcement),
             )
             .when(old != 0 || new != 0, |results| {
@@ -225,9 +230,9 @@ impl RangeDiffView {
                         .child(notice),
                 )
             });
-        let Some(pair) = pairs.get(self.selected) else {
+        if pairs.is_empty() {
             return results;
-        };
+        }
         let rows = uniform_list(
             "range-diff-rows",
             count,
@@ -277,6 +282,7 @@ impl RangeDiffView {
                                                 .min_w_0()
                                                 .truncate()
                                                 .text_xs()
+                                                .font_family(cx.theme().mono_font_family.clone())
                                                 .text_color(cx.theme().muted_foreground)
                                                 .child(format!(
                                                     "{} → {}",
@@ -297,13 +303,21 @@ impl RangeDiffView {
         )
         .track_scroll(&self.rows_scroll)
         .size_full();
-        let page = if window.viewport_size().height < px(650.) {
-            3
-        } else {
-            4
-        };
+        let viewport = window.viewport_size();
+        // The viewport also has to fit the dialog frame, endpoint form,
+        // result summary, and the fixed action bar.
+        let mut reserved = px(400.);
+        if viewport.width < STACKED_RANGE_DIFF_WIDTH {
+            reserved += px(156.);
+        }
+        if old != 0 || new != 0 {
+            reserved += px(28.);
+        }
+        let page = ((f32::from(viewport.height - reserved) / f32::from(RANGE_DIFF_ROW_HEIGHT))
+            as usize)
+            .clamp(1, 10);
         let height = RANGE_DIFF_ROW_HEIGHT * count.clamp(1, page) as f32;
-        results = results.child(
+        results.child(
             div()
                 .id("range-diff-results")
                 .role(Role::ListBox)
@@ -336,17 +350,22 @@ impl RangeDiffView {
                 }))
                 .child(rows)
                 .vertical_scrollbar(&self.rows_scroll),
-        );
-        results.child(self.result_actions(result, pair, cx))
+        )
     }
 
-    fn result_actions(
-        &self,
-        result: &Arc<RangeDiff>,
-        pair: &Pair,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let mut actions = div().flex().flex_wrap().gap_2();
+    fn footer(&self, view: &Entity<Self>, window: &Window) -> impl IntoElement {
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap_2();
+        let Some(result) = self.result.as_ref() else {
+            return actions.child(range_diff_close());
+        };
+        let Some(pair) = result.pairs().get(self.selected) else {
+            return actions.child(range_diff_close());
+        };
         for (key, commit) in [
             ("range_diff_open_old", &pair.old),
             ("range_diff_open_new", &pair.new),
@@ -355,7 +374,6 @@ impl RangeDiffView {
                 let id = commit.id.clone();
                 actions = actions.child(Self::result_button(
                     Button::new(key)
-                        .small()
                         .label(message(key))
                         .tooltip(id.clone())
                         .accessibility_label(format!("{} · {id}", message(key))),
@@ -364,7 +382,8 @@ impl RangeDiffView {
                         window.close_dialog(cx);
                         cx.emit(OpenRangeDiffCommit(id.clone()));
                     },
-                    cx,
+                    view,
+                    window,
                 ));
             }
         }
@@ -373,27 +392,35 @@ impl RangeDiffView {
             let selected = self.selected;
             actions = actions.child(Self::result_button(
                 Button::new("range-diff-show-patch")
-                    .small()
+                    .primary()
                     .label(message("range_diff_patch")),
                 move |_, window, cx| {
                     RangeDiffPatch::open(result.clone(), selected, window, cx);
                 },
-                cx,
+                view,
+                window,
             ));
         }
-        actions
+        actions.child(range_diff_close())
     }
 
     fn result_button(
         button: Button,
         activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
-        cx: &Context<Self>,
+        view: &Entity<Self>,
+        window: &Window,
     ) -> Button {
         // The dialog binds Enter to Confirm before Button can turn it into a click.
         let confirm = activate.clone();
         button
-            .on_action(cx.listener(move |this, _: &Confirm, window, cx| confirm(this, window, cx)))
-            .on_click(cx.listener(move |this, _, window, cx| activate(this, window, cx)))
+            .on_action(
+                window.listener_for(view, move |this, _: &Confirm, window, cx| {
+                    confirm(this, window, cx)
+                }),
+            )
+            .on_click(
+                window.listener_for(view, move |this, _, window, cx| activate(this, window, cx)),
+            )
     }
 }
 
@@ -403,29 +430,45 @@ impl Render for RangeDiffView {
             .display()
             .to_string();
         let pending = self.request.pending();
-        let narrow = window.viewport_size().width < px(665.);
+        let stacked = window.viewport_size().width < STACKED_RANGE_DIFF_WIDTH;
+        let endpoints = self
+            .inputs
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(RANGE_ENDPOINTS.as_chunks::<2>().0);
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .text_sm()
-            .child(Label::new(path))
-            .children(self.inputs.iter().zip(RANGE_ENDPOINTS).map(|(input, key)| {
+            .child(Label::new(path).text_color(cx.theme().muted_foreground))
+            .child(
                 div()
-                    .id(key)
                     .flex()
-                    .when(narrow, |row| row.flex_col().gap_1())
-                    .when(!narrow, |row| row.items_center().gap_2())
-                    .child(Label::new(message(key)).when(!narrow, |label| label.w(px(118.))))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(input)
-                                .small()
-                                .aria_label(message(key))
-                                .readonly(pending),
-                        ),
-                    )
-            }))
+                    .when(stacked, |row| row.flex_col())
+                    .gap_3()
+                    .children(endpoints.map(|(inputs, keys)| {
+                        div()
+                            .flex()
+                            .flex_1()
+                            .flex_col()
+                            .min_w_0()
+                            .gap_2()
+                            .p_3()
+                            .bg(cx.theme().muted)
+                            .children(inputs.iter().zip(keys).map(|(input, &key)| {
+                                let label = message(key);
+                                div()
+                                    .id(key)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(Label::new(label.clone()))
+                                    .child(Input::new(input).aria_label(label).readonly(pending))
+                            }))
+                    })),
+            )
             .child(
                 div()
                     .flex()
@@ -433,7 +476,6 @@ impl Render for RangeDiffView {
                     .items_center()
                     .child(
                         Button::new("range-diff-compare")
-                            .small()
                             .primary()
                             .label(message("diff_compare"))
                             .track_focus(&self.compare_focus)
@@ -465,11 +507,14 @@ fn range_pair_status(status: PairStatus) -> SharedString {
 }
 
 fn range_diff_close() -> impl IntoElement {
-    div().flex().justify_end().child(
-        div().child(
-            DialogClose::new().trigger(|button| button.small().label(message("files_close"))),
-        ),
-    )
+    div()
+        .flex()
+        .justify_end()
+        .child(div().child(DialogClose::new().trigger(|button| {
+            button
+                .label(message("files_close"))
+                .on_action(|_: &Confirm, window, cx| window.dispatch_action(Box::new(Cancel), cx))
+        })))
 }
 
 struct RangeDiffPatch {

@@ -22,6 +22,10 @@ use std::ops::Range;
 impl Render for OperationsView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = w.viewport_size().width < px(1050.);
+        let recovering = self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.operation.is_some() || !state.conflicts.is_empty());
         let path = dunce::simplified(&self.tree.root_path)
             .display()
             .to_string();
@@ -34,42 +38,55 @@ impl Render for OperationsView {
             .child(
                 div()
                     .flex_none()
-                    .px_5()
-                    .py_3()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(heading("git-operations-heading", "git_operations"))
                     .child(
                         div()
-                            .id("git-operations-worktree")
-                            .role(Role::Group)
-                            .aria_label(path.clone())
-                            .text_color(cx.theme().muted_foreground)
-                            .child(path),
-                    )
-                    .child(
-                        div()
-                            .id("git-operations-origin")
-                            .h(px(16.))
-                            .truncate()
-                            .text_xs()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .when_some(self.state.as_ref(), |line, state| {
-                                let origin = origin_label(
-                                    state.worktree.branch.as_deref(),
-                                    state.worktree.head.as_deref(),
-                                );
-                                line.role(Role::Group)
-                                    .aria_label(origin.clone())
-                                    .child(origin.clone())
-                                    .tooltip(move |w, cx| Tooltip::new(origin.clone()).build(w, cx))
-                            }),
+                            .w_full()
+                            .min_w_0()
+                            .when(!recovering, |header| header.max_w(px(1040.)).mx_auto())
+                            .px_5()
+                            .py_3()
+                            .child(heading("git-operations-heading", "git_operations"))
+                            .child(
+                                div()
+                                    .id("git-operations-worktree")
+                                    .role(Role::Group)
+                                    .aria_label(path.clone())
+                                    .text_color(cx.theme().muted_foreground)
+                                    .truncate()
+                                    .child(path.clone())
+                                    .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx)),
+                            )
+                            .child(
+                                div()
+                                    .id("git-operations-origin")
+                                    .h(px(16.))
+                                    .truncate()
+                                    .text_xs()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .when_some(self.state.as_ref(), |line, state| {
+                                        let origin = origin_label(
+                                            state.worktree.branch.as_deref(),
+                                            state.worktree.head.as_deref(),
+                                        );
+                                        line.role(Role::Group)
+                                            .aria_label(origin.clone())
+                                            .child(origin.clone())
+                                            .tooltip(move |w, cx| {
+                                                Tooltip::new(origin.clone()).build(w, cx)
+                                            })
+                                    }),
+                            ),
                     ),
             );
         let mut body = div()
             .id("git-operations-scroll")
             .flex_1()
             .min_h_0()
+            .min_w_0()
+            .w_full()
+            .when(!recovering, |body| body.max_w(px(1040.)).mx_auto())
             .flex()
             .flex_col()
             .gap_3()
@@ -82,7 +99,6 @@ impl Render for OperationsView {
             .disabled(self.running() || self.loading.is_some())
             .on_click(cx.listener(|view, _, w, cx| view.reload(w, cx)));
         if let Some(state) = &self.state {
-            let recovering = state.operation.is_some() || !state.conflicts.is_empty();
             body = if let Some(session) = &state.bisect {
                 if recovering {
                     body.child(self.recovery(state, compact, refresh, cx))
@@ -93,7 +109,7 @@ impl Render for OperationsView {
             } else if recovering {
                 body.child(self.recovery(state, compact, refresh, cx))
             } else {
-                body.child(self.start_form(refresh, cx))
+                body.child(self.start_form(compact, refresh, cx))
             };
         } else {
             body = body.child(div().flex().child(refresh));
@@ -113,8 +129,12 @@ impl Render for OperationsView {
             notice = Some((Role::Alert, text));
         }
         let notice = notice.map(|(role, text)| (role, text.into()));
-        page.child(body.overflow_y_scrollbar())
-            .child(panel_feedback(self.progress_label(), notice).px_5())
+        page.child(body.overflow_y_scrollbar()).child(
+            div()
+                .w_full()
+                .when(!recovering, |footer| footer.max_w(px(1040.)).mx_auto())
+                .child(panel_feedback(self.progress_label(), notice).px_5()),
+        )
     }
 }
 
@@ -201,7 +221,7 @@ impl OperationsView {
         })
     }
 
-    fn start_form(&self, refresh: Button, cx: &Context<Self>) -> impl IntoElement {
+    fn start_form(&self, compact: bool, refresh: Button, cx: &Context<Self>) -> impl IntoElement {
         let busy = self.running();
         let unavailable = busy || self.loading.is_some() || self.load_error.is_some();
         let editing_plan = self.plan.as_ref().is_some_and(|plan| plan.steps.is_some());
@@ -250,8 +270,24 @@ impl OperationsView {
                 .flex_col()
                 .gap_3()
                 .child(choices)
-                .child(field("git_bisect_good_input", &self.bisect_good, busy))
-                .child(field("git_bisect_bad_input", &self.bisect_bad, busy))
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .when(compact, |row| row.flex_col())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .when(!compact, |column| column.flex_1())
+                                .child(field("git_bisect_good_input", &self.bisect_good, busy)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .when(!compact, |column| column.flex_1())
+                                .child(field("git_bisect_bad_input", &self.bisect_bad, busy)),
+                        ),
+                )
                 .child(
                     div()
                         .flex()
@@ -356,15 +392,6 @@ impl OperationsView {
             BisectOrigin::Branch(branch) => branch.to_string_lossy().into_owned(),
             BisectOrigin::Detached(id) => origin_label(None, Some(id)),
         };
-        let mut panel = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(heading("git-bisect-heading", "git_bisect"))
-            .child(Label::new(
-                t!("git_bisect_origin", origin = origin).into_owned(),
-            ));
         let (label, candidates): (String, &[String]) = match &session.phase {
             BisectPhase::Waiting => (message("git_bisect_waiting").to_string(), &[]),
             BisectPhase::Testing(id) => (t!("git_bisect_current", id = id).into_owned(), &[]),
@@ -372,39 +399,37 @@ impl OperationsView {
             BisectPhase::Ambiguous(ids) => (message("git_bisect_ambiguous").to_string(), ids),
             BisectPhase::Interrupted => (message("git_bisect_interrupted").to_string(), &[]),
         };
-        panel = panel.child(status("git-bisect-state", label, false));
+        let mut summary = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .bg(cx.theme().muted)
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(status("git-bisect-state", label, false)),
+            )
+            .child(
+                Label::new(t!("git_bisect_origin", origin = origin).into_owned())
+                    .text_color(cx.theme().muted_foreground),
+            );
         if !can_mark {
-            panel = panel.child(Label::new(
+            summary = summary.child(Label::new(
                 t!("git_bisect_session_head", id = session.current).into_owned(),
             ));
         }
-        for (index, id) in candidates.iter().enumerate() {
-            panel = panel.child(
-                div()
-                    .id(("git-bisect-possible-first-bad", index))
-                    .role(Role::Group)
-                    .aria_label(id.clone())
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(id.clone()),
-            );
-        }
-        if let Some(bad) = &session.bad {
-            panel = panel.child(Label::new(
-                t!("git_bisect_boundary_bad", id = bad).into_owned(),
-            ));
-        }
-        for good in &session.good {
-            panel = panel.child(
-                Label::new(t!("git_bisect_boundary_good", id = good).into_owned())
-                    .id(format!("git-bisect-good-{good}")),
-            );
-        }
-        for skipped in &session.skipped {
-            panel = panel.child(
-                Label::new(t!("git_bisect_skipped", id = skipped).into_owned())
-                    .id(format!("git-bisect-skipped-{skipped}")),
-            );
-        }
+        let mut panel = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(heading("git-bisect-heading", "git_bisect"))
+            .child(summary);
         let mut actions = Toolbar::new("git-bisect-actions")
             .aria_label(message("git_bisect"))
             .flex()
@@ -425,6 +450,9 @@ impl OperationsView {
                     actions.child(
                         Button::new(key)
                             .label(message(key))
+                            .when(!can_mark && action == BisectAction::Reset, |button| {
+                                button.primary()
+                            })
                             .disabled(action_disabled)
                             .on_click(cx.listener(move |view, _, w, cx| {
                                 view.plan_bisect(Some(action), w, cx)
@@ -451,7 +479,40 @@ impl OperationsView {
                 false,
             ));
         }
-        panel.child(actions.when_some(refresh, |actions, refresh| actions.child(refresh)))
+        panel = panel.child(actions.when_some(refresh, |actions, refresh| actions.child(refresh)));
+        let mut boundaries = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_color(cx.theme().muted_foreground);
+        for (index, id) in candidates.iter().enumerate() {
+            boundaries = boundaries.child(
+                div()
+                    .id(("git-bisect-possible-first-bad", index))
+                    .role(Role::Group)
+                    .aria_label(id.clone())
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(id.clone()),
+            );
+        }
+        if let Some(bad) = &session.bad {
+            boundaries = boundaries.child(Label::new(
+                t!("git_bisect_boundary_bad", id = bad).into_owned(),
+            ));
+        }
+        for good in &session.good {
+            boundaries = boundaries.child(
+                Label::new(t!("git_bisect_boundary_good", id = good).into_owned())
+                    .id(format!("git-bisect-good-{good}")),
+            );
+        }
+        for skipped in &session.skipped {
+            boundaries = boundaries.child(
+                Label::new(t!("git_bisect_skipped", id = skipped).into_owned())
+                    .id(format!("git-bisect-skipped-{skipped}")),
+            );
+        }
+        panel.child(boundaries)
     }
 
     fn rebase_editor(

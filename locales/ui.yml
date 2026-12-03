@@ -236,6 +236,18 @@ dashboard_batch_stale:
 settings:
   en: Settings
   zh-CN: 设置
+about_patchfolio:
+  en: About Patchfolio
+  zh-CN: 关于 Patchfolio
+about_version:
+  en: "Version %{version}"
+  zh-CN: "版本 %{version}"
+about_license:
+  en: License
+  zh-CN: 许可证
+about_releases:
+  en: View GitHub releases
+  zh-CN: 查看 GitHub 发布
 back:
   en: Back
   zh-CN: 返回
@@ -614,6 +626,15 @@ history_end_one:
 repository_actions:
   en: "Repository actions"
   zh-CN: "仓库操作"
+repo_group_repository:
+  en: Repository
+  zh-CN: 仓库
+repo_group_branches:
+  en: Branches
+  zh-CN: 分支
+repo_group_remotes:
+  en: Remotes
+  zh-CN: 远程
 repo_init:
   en: "Initialize repository"
   zh-CN: "初始化仓库"
@@ -1338,6 +1359,9 @@ git_context_object:
 organize:
   en: Organize
   zh-CN: 整理
+organize_exchange:
+  en: "Exchange & maintenance"
+  zh-CN: 交换与维护
 organize_files:
   en: Changed files
   zh-CN: 变更文件

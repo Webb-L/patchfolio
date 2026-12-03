@@ -4,11 +4,14 @@ use crate::git::{
     repository::WriteError,
 };
 use crate::ui::context_menu::confirm_target;
-use gpui_kit::component::{
-    WindowExt,
-    alert::Alert,
-    dialog::DialogClose,
-    input::{Editor, EditorState, IndentInline, OutdentInline},
+use gpui_kit::{
+    base::actions::{Cancel, Confirm},
+    component::{
+        WindowExt,
+        alert::Alert,
+        dialog::DialogClose,
+        input::{Editor, EditorState, IndentInline, OutdentInline},
+    },
 };
 
 impl FolderView {
@@ -143,9 +146,8 @@ impl NotesView {
             }
             this.draft.read(cx).focus_handle(cx)
         });
-        w.open_dialog(cx, move |dialog, _, cx| {
+        w.open_dialog(cx, move |dialog, w, cx| {
             let closing = view.clone();
-            let close_focus = &view.read(cx).close_focus;
             dialog
                 .title(message("notes"))
                 .width(px(690.))
@@ -160,17 +162,7 @@ impl NotesView {
                     });
                 })
                 .child(view.clone())
-                .footer(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(div().child(DialogClose::new().trigger(|button| {
-                            button
-                                .small()
-                                .label(message("files_close"))
-                                .track_focus(close_focus)
-                        }))),
-                )
+                .footer(view.read(cx).footer(&view, w))
         });
         w.on_next_frame(move |w, cx| w.focus(&focus, cx));
     }
@@ -284,6 +276,36 @@ impl NotesView {
         );
     }
 
+    fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.writable()
+            && let Some(base) = self.base.clone()
+        {
+            self.write(base, Some(self.draft.read(cx).value()), w, cx);
+        }
+    }
+
+    fn can_adopt_latest(&self) -> bool {
+        self.load == Load::Compare
+            && !self.read.pending()
+            && self.read_error.is_none()
+            && self
+                .latest
+                .as_ref()
+                .is_some_and(|latest| latest.read_only().is_none())
+    }
+
+    fn adopt_latest(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.can_adopt_latest()
+            && let Some(latest) = self.latest.take()
+        {
+            self.base = Some(Arc::new(latest));
+            self.load = Load::Open;
+            self.feedback = None;
+            w.focus(&self.draft.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        }
+    }
+
     fn write(
         &mut self,
         base: Arc<Notes>,
@@ -343,7 +365,7 @@ impl NotesView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(Label::new(draft_label.clone()))
+                    .child(Label::new(draft_label.clone()).font_weight(FontWeight::MEDIUM))
                     .child(
                         Editor::new(&self.draft)
                             .h(height)
@@ -362,10 +384,7 @@ impl NotesView {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(Label::new(label.clone()))
-                        .child(Label::new(
-                            latest.reference().to_string_lossy().into_owned(),
-                        ))
+                        .child(Label::new(label.clone()).font_weight(FontWeight::MEDIUM))
                         .when_some(latest.read_only(), |body, reason| {
                             body.child(notes_status(
                                 "notes-latest-read-only",
@@ -389,6 +408,70 @@ impl NotesView {
                 )
             })
     }
+
+    fn footer(&self, view: &Entity<Self>, w: &Window) -> impl IntoElement {
+        let comparing = self.load == Load::Compare;
+        let writable = self.writable();
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap_2()
+            .when(!comparing, |row| {
+                row.child(Self::footer_action(
+                    Button::new("notes-delete")
+                        .label(message("notes_delete"))
+                        .disabled(
+                            !writable
+                                || self.base.as_ref().is_none_or(|base| base.text().is_none()),
+                        ),
+                    Self::confirm_delete,
+                    view,
+                    w,
+                ))
+            })
+            .child(div().child(DialogClose::new().trigger(|button| {
+                button
+                    .label(message("files_close"))
+                    .track_focus(&self.close_focus)
+                    .on_action(|_: &Confirm, w, cx| w.dispatch_action(Box::new(Cancel), cx))
+            })))
+            .when(!comparing, |row| {
+                row.child(Self::footer_action(
+                    Button::new("notes-save")
+                        .primary()
+                        .label(message("notes_save"))
+                        .disabled(!writable),
+                    Self::save,
+                    view,
+                    w,
+                ))
+            })
+            .when(self.latest.is_some(), |row| {
+                row.child(Self::footer_action(
+                    Button::new("notes-rebase-draft")
+                        .primary()
+                        .label(message("notes_rebase_draft"))
+                        .disabled(!self.can_adopt_latest()),
+                    Self::adopt_latest,
+                    view,
+                    w,
+                ))
+            })
+    }
+
+    fn footer_action(
+        button: Button,
+        activate: fn(&mut Self, &mut Window, &mut Context<Self>),
+        view: &Entity<Self>,
+        w: &Window,
+    ) -> Button {
+        // Enter dispatches the dialog's Confirm action before a button click.
+        button
+            .on_action(w.listener_for(view, move |this, _: &Confirm, w, cx| activate(this, w, cx)))
+            .on_click(w.listener_for(view, move |this, _, w, cx| activate(this, w, cx)))
+    }
 }
 
 impl Render for NotesView {
@@ -398,6 +481,11 @@ impl Render for NotesView {
             .base
             .as_ref()
             .map(|base| base.reference().to_string_lossy().into_owned());
+        let changed_reference = self.latest.as_ref().filter(|latest| {
+            self.base
+                .as_ref()
+                .is_none_or(|base| base.reference() != latest.reference())
+        });
         let progress = if self.writing {
             Some(message("notes_writing"))
         } else {
@@ -442,13 +530,22 @@ impl Render for NotesView {
             .flex_col()
             .gap_2()
             .text_sm()
-            .child(Label::new(
-                dunce::simplified(&self.tree.root_path)
-                    .display()
-                    .to_string(),
-            ))
+            .child(
+                Label::new(
+                    dunce::simplified(&self.tree.root_path)
+                        .display()
+                        .to_string(),
+                )
+                .text_color(cx.theme().muted_foreground),
+            )
             .child(Label::new(self.commit.clone()).font_family(cx.theme().mono_font_family.clone()))
             .child(Label::new(reference.unwrap_or_default()).line_height(px(20.)))
+            .when_some(changed_reference, |body, latest| {
+                body.child(
+                    Label::new(message("notes_latest"))
+                        .secondary(latest.reference().to_string_lossy().into_owned()),
+                )
+            })
             .child(panel_feedback(progress, status))
             .when(self.load == Load::Compare, |body| {
                 let warning = message("notes_conflict");
@@ -473,57 +570,6 @@ impl Render for NotesView {
                 )
             })
             .child(self.editors(w.viewport_size().width < px(620.), writable))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        Button::new("notes-save")
-                            .small()
-                            .primary()
-                            .label(message("notes_save"))
-                            .disabled(!writable)
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                if this.writable()
-                                    && let Some(base) = this.base.clone()
-                                {
-                                    this.write(base, Some(this.draft.read(cx).value()), w, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("notes-delete")
-                            .small()
-                            .label(message("notes_delete"))
-                            .disabled(
-                                !writable
-                                    || self.base.as_ref().is_none_or(|base| base.text().is_none()),
-                            )
-                            .on_click(cx.listener(|this, _, w, cx| this.confirm_delete(w, cx))),
-                    )
-                    .when_some(self.latest.as_ref(), |row, latest| {
-                        row.child(
-                            Button::new("notes-rebase-draft")
-                                .small()
-                                .label(message("notes_rebase_draft"))
-                                .disabled(
-                                    latest.read_only().is_some()
-                                        || self.read.pending()
-                                        || self.read_error.is_some(),
-                                )
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    if let Some(latest) = this.latest.take() {
-                                        this.base = Some(Arc::new(latest));
-                                        this.load = Load::Open;
-                                        this.feedback = None;
-                                        w.focus(&this.draft.read(cx).focus_handle(cx), cx);
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    }),
-            )
             .when_some(self.read_error.as_ref(), |body, error| {
                 body.child(
                     Alert::error("notes-read-error", error.clone())
