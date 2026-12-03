@@ -1,0 +1,10 @@
+x86_64-unknown-linux-gnu	patchfolio-qa/candidate	build --release --locked
+x86_64-unknown-linux-gnu	patchfolio-qa/candidate	install cargo-packager --version 0.11.8 --locked
+aarch64-unknown-linux-gnu	patchfolio-qa/candidate	build --release --locked
+aarch64-unknown-linux-gnu	patchfolio-qa/candidate	install cargo-packager --version 0.11.8 --locked
+x86_64-pc-windows-msvc	patchfolio-qa/candidate	build --release --locked
+x86_64-pc-windows-msvc	patchfolio-qa/candidate	install cargo-packager --version 0.11.8 --locked
+aarch64-pc-windows-msvc	patchfolio-qa/candidate	build --release --locked
+aarch64-pc-windows-msvc	patchfolio-qa/candidate	install cargo-packager --version 0.11.8 --locked
+aarch64-apple-darwin	patchfolio-qa/candidate	build --release --locked
+aarch64-apple-darwin	patchfolio-qa/candidate	install cargo-packager --version 0.11.8 --locked

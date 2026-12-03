@@ -1,0 +1,135 @@
+{
+  "ok": true,
+  "system": "Windows 10 x64",
+  "account": "win10",
+  "candidateSha256": "a1b1393d880db5a562162954ed8d09c3f962d42fe0f4b3cf200ee37fe03118f9",
+  "candidateVersion": "0.1.9 (fixture)",
+  "window": {
+    "widthPx": 800,
+    "heightPx": 600,
+    "dpi": 96,
+    "widthDip": 800,
+    "heightDip": 600
+  },
+  "en-dark": {
+    "ok": true,
+    "status": {
+      "name": "Patchfolio 0.1.10 is available.",
+      "pid": 9000,
+      "role": "ControlType.StatusBar",
+      "focus": false,
+      "offscreen": false,
+      "runtime": "42.4588602.4.-2061847415.1100806310.0.0",
+      "bounds": "28,550,178,20"
+    },
+    "seedFocus": {
+      "name": "Settings",
+      "pid": 9000,
+      "role": "ControlType.Button",
+      "focus": true,
+      "offscreen": false,
+      "runtime": "42.4588602.4.-1001420761.2081460070.0.0",
+      "bounds": "674,15,32,32"
+    },
+    "viewFocus": {
+      "name": "View release",
+      "pid": 9000,
+      "role": "ControlType.Button",
+      "focus": true,
+      "offscreen": false,
+      "runtime": "42.4588602.4.1686175805.-946240306.0.0",
+      "bounds": "558,544,104,32"
+    },
+    "keysToView": [
+      "Settings / ControlType.Button",
+      "Open repository / ControlType.Button",
+      "Open folder workspace / ControlType.Button",
+      "View release / ControlType.Button"
+    ],
+    "focusReturn": {
+      "name": "View release",
+      "pid": 9000,
+      "role": "ControlType.Button",
+      "focus": true,
+      "offscreen": false,
+      "runtime": "42.4588602.4.1686175805.-946240306.0.0",
+      "bounds": "558,544,104,32"
+    },
+    "dismissFocus": {
+      "name": "Dismiss message",
+      "pid": 9000,
+      "role": "ControlType.Button",
+      "focus": true,
+      "offscreen": false,
+      "runtime": "42.4588602.4.-384525285.-1139016166.0.0",
+      "bounds": "670,544,134,32"
+    },
+    "keysToDismiss": [
+      "View release / ControlType.Button",
+      "Dismiss message / ControlType.Button"
+    ],
+    "persisted": "0.1.10",
+    "focusAfterDismiss": {
+      "name": "Repository actions",
+      "pid": 9000,
+      "role": "ControlType.Button",
+      "focus": true,
+      "offscreen": false,
+      "runtime": "42.4588602.4.101121810.9974027.0.0",
+      "bounds": "638,15,32,32"
+    }
+  },
+  "browser": {
+    "ok": true,
+    "handler": "MSEdgeHTM",
+    "action": "native-enter",
+    "appPid": 9000,
+    "browser": "msedge",
+    "browserPid": 8216,
+    "session": 2,
+    "newWindow": true,
+    "newTabRuntimeId": "42.4064158.4.0.0.781",
+    "addressSource": "UI Automation ValuePattern after Ctrl+L",
+    "expected": "https://github.com/qa-fixture/patchfolio/releases/tag/v0.1.10",
+    "actual": "https://github.com/qa-fixture/patchfolio/releases/tag/v0.1.10",
+    "testTabCloseSent": true
+  },
+  "nvda": {
+    "version": "2026.3.1.58288",
+    "cases": {
+      "zh-CN-light": {
+        "ok": true,
+        "target": {
+          "name": "Patchfolio 0.1.10 已发布。",
+          "pid": 2456,
+          "role": "ControlType.StatusBar",
+          "focus": false,
+          "offscreen": false,
+          "runtime": "42.2491290.4.-2061847415.1100806310.0.0",
+          "bounds": "28,550,159,20"
+        },
+        "method": "NVDA speakObject on native UIA status bar",
+        "utterances": [
+          "Speaking [LangChangeCommand ('zh_CN'), 'Patchfolio 0.1.10 已发布。', '状态栏']"
+        ]
+      },
+      "zh-CN-dark": {
+        "ok": true,
+        "target": {
+          "name": "Patchfolio 0.1.10 已发布。",
+          "pid": 6100,
+          "role": "ControlType.StatusBar",
+          "focus": false,
+          "offscreen": false,
+          "runtime": "42.4129710.4.-2061847415.1100806310.0.0",
+          "bounds": "28,550,159,20"
+        },
+        "method": "NVDA speakObject on native UIA status bar",
+        "utterances": [
+          "Speaking [LangChangeCommand ('zh_CN'), 'Patchfolio 0.1.10 已发布。', '状态栏']"
+        ]
+      }
+    }
+  },
+  "userProfileUnchanged": true
+}

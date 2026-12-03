@@ -1,0 +1,77 @@
+{
+  "installed_package_version": "0.1.0",
+  "scenarios": {
+    "same": {
+      "requests": [
+        {
+          "scenario": "same",
+          "host": "api.github.com",
+          "method": "GET",
+          "path": "/repos/patchfolio-qa/candidate/releases?per_page=100&page=1",
+          "status": 200,
+          "user_agent": "Patchfolio",
+          "accept": "application/vnd.github+json",
+          "has_credentials": false
+        }
+      ],
+      "notice_count": 0
+    },
+    "failed": {
+      "requests": [
+        {
+          "scenario": "failed",
+          "host": "api.github.com",
+          "method": "GET",
+          "path": "/repos/patchfolio-qa/candidate/releases?per_page=100&page=1",
+          "status": 200,
+          "user_agent": "Patchfolio",
+          "accept": "application/vnd.github+json",
+          "has_credentials": false
+        },
+        {
+          "scenario": "failed",
+          "host": "api.github.com",
+          "method": "GET",
+          "path": "/repos/patchfolio-qa/candidate/releases?per_page=100&page=2",
+          "status": 503,
+          "user_agent": "Patchfolio",
+          "accept": "application/vnd.github+json",
+          "has_credentials": false
+        }
+      ],
+      "notice_count": 0
+    },
+    "positive": {
+      "requests": [
+        {
+          "scenario": "positive",
+          "host": "api.github.com",
+          "method": "GET",
+          "path": "/repos/patchfolio-qa/candidate/releases?per_page=100&page=1",
+          "status": 200,
+          "user_agent": "Patchfolio",
+          "accept": "application/vnd.github+json",
+          "has_credentials": false
+        },
+        {
+          "scenario": "positive",
+          "host": "api.github.com",
+          "method": "GET",
+          "path": "/repos/patchfolio-qa/candidate/releases?per_page=100&page=2",
+          "status": 200,
+          "user_agent": "Patchfolio",
+          "accept": "application/vnd.github+json",
+          "has_credentials": false
+        }
+      ],
+      "notice_count": 1,
+      "selected_stable_version": "0.1.10"
+    }
+  },
+  "browser": {
+    "application": "Firefox",
+    "url": "https://github.com/patchfolio-qa/candidate/releases/tag/v0.1.10",
+    "page_title": "Patchfolio Mock Release v0.1.10 \u2014 Mozilla Firefox",
+    "status": 200
+  }
+}

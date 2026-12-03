@@ -1,0 +1,16 @@
+{
+  "repository": "patchfolio-qa/candidate",
+  "release_tag": "v0.1.10",
+  "hosts_with_mock_build_step": [
+    "aarch64-apple-darwin",
+    "aarch64-pc-windows-msvc",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "command": "cargo build --release --locked",
+  "draft_url": "https://github.com/patchfolio-qa/candidate/releases/tag/v0.1.10",
+  "mock_asset_count": 17,
+  "actual_github_calls": 0,
+  "evidence_dir": "mock-run-9pzr372g"
+}
