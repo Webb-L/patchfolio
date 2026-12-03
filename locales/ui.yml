@@ -326,6 +326,15 @@ notice_details:
 notice_dismiss:
   en: Dismiss message
   zh-CN: 关闭提示
+release_available:
+  en: "Patchfolio %{version} is available."
+  zh-CN: "Patchfolio %{version} 已发布。"
+release_view:
+  en: View release
+  zh-CN: 查看发布
+release_dismiss_failed:
+  en: Could not save dismissal. Try closing the notice again.
+  zh-CN: 无法保存关闭记录，请重试。
 picker_failed:
   en: Could not open the folder chooser
   zh-CN: 无法打开目录选择器

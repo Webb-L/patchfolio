@@ -6,6 +6,7 @@ mod folder;
 mod history;
 mod icons;
 mod organization;
+mod release_notifications;
 mod repository_actions;
 mod session;
 mod theme;
@@ -298,6 +299,8 @@ struct Workspace {
     settings: AppSettings,
     session_save: Option<Task<()>>,
     missing_project: Option<PathBuf>,
+    release_notice: Option<release_notifications::ReleaseNotice>,
+    release_notice_focus: FocusHandle,
     recent_folders: RecentFolders,
     busy: bool,
     picking: bool,
@@ -387,6 +390,7 @@ impl Workspace {
             let _ = view.update_in(cx, |this, w, cx| this.restore_last_session(w, cx));
         })
         .detach();
+        Self::start_release_check(window, cx);
         Self {
             actions: None,
             actions_focus: cx.focus_handle(),
@@ -400,6 +404,8 @@ impl Workspace {
             settings,
             session_save: None,
             missing_project: None,
+            release_notice: None,
+            release_notice_focus: cx.focus_handle(),
             recent_folders,
             failure: failure.or(recent_failure),
             refresh,
@@ -1382,21 +1388,35 @@ impl Render for Workspace {
             (Page::Workspace | Page::Settings | Page::ActionTarget, feedback) => Some(
                 feedback
                     .unwrap_or_else(|| panel_feedback(None, None))
-                    .mt_auto()
                     .px_3()
                     .into_any_element(),
             ),
-            (_, feedback) => feedback.map(|bar| {
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .bg(cx.theme().background)
-                    .child(bar.px_3())
-                    .into_any_element()
-            }),
+            (_, feedback) => feedback.map(|bar| bar.px_3().into_any_element()),
         };
+        let release_notice = self.release_notice(cx);
+        let footer = (footer.is_some() || release_notice.is_some()).then(|| {
+            div()
+                .mt_auto()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .when(
+                    matches!(
+                        self.page,
+                        Page::RepositoryActions | Page::Operations | Page::Organization
+                    ),
+                    |footer| {
+                        footer
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .bg(cx.theme().background)
+                    },
+                )
+                .children(release_notice)
+                .children(footer)
+        });
         div()
             .relative()
             .size_full()

@@ -16,6 +16,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "6"
 dunce = "1"
 gpui-kit = "=0.11.0"
+gpui-pre-reqwest = { version = "=0.12.15", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 lsp-types = "=0.97.0"

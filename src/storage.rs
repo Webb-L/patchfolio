@@ -1,6 +1,6 @@
 //! Per-user preferences and local workspace state.
 
-use crate::git::history::HistoryFilter;
+use crate::{git::history::HistoryFilter, release_notifications::ReleaseVersion};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     ffi::OsString,
@@ -138,6 +138,57 @@ impl AppSettings {
     pub fn save(&self, path: &Path) -> io::Result<()> {
         save_json(self, path)
     }
+}
+
+pub(crate) fn dismissed_release() -> io::Result<Option<ReleaseVersion>> {
+    load_dismissed_release(&release_notifications_path()?)
+}
+
+pub(crate) fn dismiss_release(version: &ReleaseVersion) -> io::Result<()> {
+    save_dismissed_release(&release_notifications_path()?, version)
+}
+
+fn release_notifications_path() -> io::Result<PathBuf> {
+    Ok(AppSettings::path()?.with_file_name("release-notifications.json"))
+}
+
+fn load_dismissed_release(path: &Path) -> io::Result<Option<ReleaseVersion>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let record: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let version = record
+        .get("highestDismissedVersion")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ReleaseVersion::parse)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid dismissed version"))?;
+    Ok(Some(version))
+}
+
+fn save_dismissed_release(path: &Path, version: &ReleaseVersion) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Invalid storage path"))?;
+    fs::create_dir_all(parent)?;
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    if load_dismissed_release(path)?
+        .as_ref()
+        .is_none_or(|previous| previous < version)
+    {
+        save_json(
+            &serde_json::json!({ "highestDismissedVersion": version.as_str() }),
+            path,
+        )?;
+    }
+    Ok(())
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -407,6 +458,93 @@ impl SavedStore {
 
 fn valid_shelf_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+#[cfg(test)]
+mod release_notifications {
+    use super::*;
+    use std::{sync::Barrier, thread};
+
+    #[test]
+    fn dismissal_is_independent_of_older_app_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings_path = directory.path().join("settings.json");
+        let settings = serde_json::to_vec(&serde_json::json!({
+            "appearance": "dark",
+            "session": { "activeProject": OsString::from("project") }
+        }))
+        .unwrap();
+        fs::write(&settings_path, &settings).unwrap();
+        let storage_path = settings_path.with_file_name("release-notifications.json");
+        let version = ReleaseVersion::parse("0.1.10").unwrap();
+
+        assert_eq!(load_dismissed_release(&storage_path).unwrap(), None);
+        save_dismissed_release(&storage_path, &version).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                load_dismissed_release(&storage_path).unwrap().as_ref(),
+                Some(&version)
+            );
+        }
+        assert_eq!(
+            fs::read(&storage_path).unwrap(),
+            br#"{"highestDismissedVersion":"0.1.10"}"#
+        );
+        assert_eq!(fs::read(&settings_path).unwrap(), settings);
+        let settings = AppSettings::load(&settings_path).unwrap();
+        assert_eq!(settings.appearance, Appearance::Dark);
+        assert_eq!(settings.session.active_project, Some("project".into()));
+    }
+
+    #[test]
+    fn concurrent_dismissals_keep_the_highest_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("release-notifications.json");
+        let start = Barrier::new(2);
+        let older = ReleaseVersion::parse("0.1.9").unwrap();
+        let newer = ReleaseVersion::parse("0.1.10").unwrap();
+
+        thread::scope(|scope| {
+            for version in [&older, &newer] {
+                let (start, path) = (&start, &path);
+                scope.spawn(move || {
+                    start.wait();
+                    save_dismissed_release(path, version).unwrap();
+                });
+            }
+        });
+        save_dismissed_release(&path, &older).unwrap();
+        assert_eq!(load_dismissed_release(&path).unwrap(), Some(newer));
+    }
+
+    #[test]
+    fn invalid_records_and_lock_errors_preserve_existing_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("release-notifications.json");
+        let version = ReleaseVersion::parse("0.1.11").unwrap();
+        let invalid_records: &[&[u8]] = &[
+            b"{",
+            b"{}",
+            br#"["0.1.10"]"#,
+            br#"{"highestDismissedVersion": null}"#,
+            br#"{"highestDismissedVersion": "v0.1.10"}"#,
+            br#"{"highestDismissedVersion": "0.1.010"}"#,
+        ];
+        for record in invalid_records {
+            fs::write(&path, record).unwrap();
+            assert!(load_dismissed_release(&path).is_err());
+            assert!(save_dismissed_release(&path, &version).is_err());
+            assert_eq!(fs::read(&path).unwrap(), *record);
+        }
+
+        let valid_record = br#"{"highestDismissedVersion":"0.1.10"}"#;
+        fs::write(&path, valid_record).unwrap();
+        let lock_path = path.with_extension("lock");
+        fs::remove_file(&lock_path).unwrap();
+        fs::create_dir(&lock_path).unwrap();
+        assert!(save_dismissed_release(&path, &version).is_err());
+        assert_eq!(fs::read(&path).unwrap(), valid_record);
+    }
 }
 
 #[cfg(test)]

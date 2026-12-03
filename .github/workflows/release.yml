@@ -152,6 +152,7 @@ jobs:
         shell: bash
         env:
           RUST_HOST: ${{ matrix.host }}
+          PATCHFOLIO_RELEASE_REPOSITORY: ${{ github.repository }}
         run: |
           compiler="$(rustc -vV)"
           if ! grep -Fxq "host: $RUST_HOST" <<< "$compiler"; then

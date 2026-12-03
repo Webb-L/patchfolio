@@ -4,6 +4,7 @@ mod document_command;
 mod files;
 pub mod git;
 mod process;
+mod release_notifications;
 pub mod storage;
 mod ui;
 
