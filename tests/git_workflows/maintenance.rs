@@ -146,11 +146,14 @@ fn maintenance_preserves_refs_reflogs_indexes_objects_and_all_registrations() {
     let peer = f.local_state(&f.peer);
 
     let state = MaintenanceState::read(&f.peer, Mode::OfflineRead).unwrap();
+    // Git can report a different spelling of the temporary directory for this missing path.
     assert!(
         state
             .worktrees()
             .iter()
-            .any(|entry| entry.path == expired && entry.prunable)
+            .any(|entry| entry.path.file_name() == expired.file_name() && entry.prunable),
+        "expected a prunable registration for {expired:?} in {:?}",
+        String::from_utf8_lossy(&registrations),
     );
     for task in MaintenanceTask::ALL {
         assert_eq!(

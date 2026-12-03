@@ -33,6 +33,11 @@ impl GitFixture {
             &fixture.repo,
             ["config", "--local", "user.email", "fixture@example.invalid"],
         );
+        // Both fixture commands and application commands need the same checkout bytes.
+        fixture.git(
+            &fixture.repo,
+            ["config", "--local", "core.autocrlf", "false"],
+        );
         fixture.git(&fixture.repo, ["commit", "--allow-empty", "-m", "Initial"]);
         fixture
     }
