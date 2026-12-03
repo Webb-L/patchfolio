@@ -1,0 +1,27 @@
+name: Feature request / 功能建议
+description: Suggest an improvement / 提出改进建议
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or 中文 are both fine. See PRODUCT.md for the current product scope.
+        中英文均可。当前产品范围见 PRODUCT.md。
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow / 要解决的问题或工作流程
+      description: What are you trying to do, and what gets in the way? / 你想完成什么，遇到了什么阻碍？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior / 期望的行为
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you tried / 已尝试的替代方式
+      description: Optional, for example another Git client or the command line / 可选，例如其他 Git 客户端或命令行

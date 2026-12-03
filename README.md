@@ -1,5 +1,7 @@
 # Patchfolio
 
+**简体中文** · [English](README.en.md)
+
 Patchfolio 是面向 Linux、Windows 和 macOS 的桌面 Git 客户端。可以在同一个工作区审阅提交图和文件差异、暂存部分改动，并切换多个仓库与关联工作树。
 
 ![Patchfolio 演示工作区的多仓库提交图和并排 Diff](screenshots/0.1.0/history-diff.png)
@@ -41,7 +43,7 @@ cargo run --locked
 
 ## 参与贡献
 
-提交问题报告、测试或代码修改前，请参阅 [贡献指南](CONTRIBUTING.md)。产品范围和工程结构分别见 [PRODUCT.md](PRODUCT.md) 与 [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)。
+提交问题报告、测试或代码修改前，请参阅 [贡献指南](CONTRIBUTING.md)。报告安全问题请遵循 [SECURITY.md](SECURITY.md)，不要公开提交 Issue。产品范围和工程结构分别见 [PRODUCT.md](PRODUCT.md) 与 [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)。
 
 ## 许可证
 

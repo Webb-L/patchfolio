@@ -1,0 +1,65 @@
+name: Bug report / 问题报告
+description: Something does not work as expected / 功能不符合预期
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or 中文 are both fine. Please remove credentials and private paths from anything you attach.
+        中英文均可。附件中请移除凭据和私有路径。
+  - type: input
+    id: version
+    attributes:
+      label: Patchfolio version / Patchfolio 版本
+      description: Shown on Settings → About / 设置 → 关于页面可查看
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: git
+    attributes:
+      label: Git version / Git 版本
+      description: Output of `git --version` / `git --version` 的输出
+      placeholder: "git version 2.43.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / 操作系统
+      options:
+        - Linux (Wayland)
+        - Linux (X11)
+        - Windows x64
+        - Windows ARM64
+        - macOS Apple Silicon
+        - Other / 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: If several repositories or worktrees are involved, please reproduce with temporary repositories. / 涉及多个仓库或工作树时，请用临时仓库重现。
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result / 实际结果
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result / 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Logs or screenshots / 日志或截图
+      description: Optional / 可选
