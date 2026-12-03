@@ -18,6 +18,7 @@ assets::icon_assets!(
         GitCommitHorizontal,
         Heading,
         Italic,
+        KeyRound,
         LayoutDashboard,
         Link,
         Link2Off,
@@ -26,11 +27,14 @@ assets::icon_assets!(
         ListChevronsUpDown,
         ListFilter,
         ListTree,
+        Lock,
         Play,
         Save,
+        ShieldCheck,
         Strikethrough,
         Tag,
         Terminal,
+        Upload,
     ]
 );
 pub(super) struct AppIcons;

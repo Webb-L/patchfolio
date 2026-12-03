@@ -14,6 +14,7 @@ use std::time::Duration;
 
 pub mod bundle;
 pub mod changes;
+pub mod credentials;
 pub(crate) mod dashboard;
 mod diagnostics;
 pub mod diff;
@@ -156,6 +157,29 @@ pub(crate) fn execute_with_input(
         on_progress,
         collect_stdout,
     )
+}
+
+/// Run a Git credential or credential-config command without attaching Patchfolio's
+/// in-memory session credential bridge (so it interacts directly with system Git helpers).
+pub(super) fn execute_credential_command(
+    cwd: &Path,
+    args: &[&OsStr],
+    input: Option<&[u8]>,
+    non_interactive: bool,
+) -> Result<GitOutput, GitError> {
+    let mode = Mode::Write;
+    let mut command = git_command(cwd, mode)?;
+    prepare_git(&mut command, args, mode);
+    if non_interactive {
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "");
+    }
+    let stdin = match input {
+        Some(bytes) => input_file(bytes)?,
+        None => Stdio::null(),
+    };
+    run_pipe_inner(command, stdin, mode, |_| {}, collect_stdout, false)
 }
 
 /// Stream stdout into an already-open private temporary file at its current position.
@@ -362,11 +386,22 @@ fn prepare_git(command: &mut Command, args: &[&OsStr], mode: Mode<'_>) {
 }
 
 fn run_pipe<T: Send>(
+    command: Command,
+    stdin: Stdio,
+    mode: Mode<'_>,
+    on_progress: impl FnMut(Progress) + Send,
+    read: impl FnOnce(&mut dyn BufRead) -> Result<T, GitError> + Send,
+) -> Result<GitOutput<T>, GitError> {
+    run_pipe_inner(command, stdin, mode, on_progress, read, true)
+}
+
+fn run_pipe_inner<T: Send>(
     mut command: Command,
     stdin: Stdio,
     mode: Mode<'_>,
     on_progress: impl FnMut(Progress) + Send,
     read: impl FnOnce(&mut dyn BufRead) -> Result<T, GitError> + Send,
+    attach_credentials: bool,
 ) -> Result<GitOutput<T>, GitError> {
     let cancel = match mode {
         Mode::BackgroundRead(flag) | Mode::OfflineBackgroundRead(flag) => Some(flag),
@@ -375,6 +410,11 @@ fn run_pipe<T: Send>(
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         return Err(GitError::Cancelled);
     }
+    let _credential_bridge = if attach_credentials {
+        credentials::prepare_command(&mut command, mode)?
+    } else {
+        None
+    };
     command
         .stdin(stdin)
         .stdout(Stdio::piped())

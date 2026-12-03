@@ -480,7 +480,7 @@ impl FolderView {
                 SessionEntry::Changes
             },
             overview: dashboard::Dashboard::new(w, cx),
-            batch: batch::Batch::default(),
+            batch: batch::Batch::new(w, cx),
             batch_activity,
             members: vec![],
             repository_colors: RepositoryColors::default(),

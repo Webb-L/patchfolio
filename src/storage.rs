@@ -74,6 +74,7 @@ pub struct AppSettings {
     pub language_preference: Language,
     pub appearance: Appearance,
     pub theme_palette: ThemePalette,
+    pub ssh_identity: Option<OsString>,
     pub session: SessionSettings,
 }
 

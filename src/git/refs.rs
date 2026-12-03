@@ -769,6 +769,7 @@ impl BatchTarget {
 pub(crate) struct BatchGroup {
     pub trees: Vec<Worktree>,
     pub remote: Option<OsString>,
+    pub target: Option<crate::git::credentials::CredentialTarget>,
     pub branch: Option<BatchBranch>,
     pub job: Result<BatchJob, BatchSkip>,
 }
@@ -809,6 +810,7 @@ impl BatchJob {
                     groups.push(BatchGroup {
                         trees: vec![tree],
                         remote,
+                        target: None,
                         branch: None,
                         job: Err(reason),
                     });
@@ -826,6 +828,9 @@ impl BatchJob {
             } else {
                 targets[0].preview().map(Some)
             };
+            let credential_target = crate::git::credentials::CredentialTarget::parse(
+                &targets[0].address.to_string_lossy(),
+            );
             let (branch, job) = match branch {
                 _ if conflict => (None, Err(BatchSkip::ConflictingConfig)),
                 Err(e) => (None, Err(e.into())),
@@ -841,6 +846,7 @@ impl BatchJob {
             groups.push(BatchGroup {
                 trees,
                 remote: Some(remote),
+                target: credential_target,
                 branch,
                 job,
             });

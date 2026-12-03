@@ -1,6 +1,7 @@
 mod changes;
 mod conflicts;
 mod context_menu;
+mod credentials;
 mod diff;
 mod folder;
 mod history;
@@ -309,6 +310,7 @@ struct Workspace {
     workspace_open: bool,
     failure: Option<Failure>,
     open_focus: FocusHandle,
+    credentials_focus: FocusHandle,
     settings_focus: FocusHandle,
     about_focus: FocusHandle,
     back_focus: FocusHandle,
@@ -333,6 +335,8 @@ impl Workspace {
                 ),
             };
         Self::apply_language(settings.language_preference);
+        crate::git::credentials::set_ssh_identity(settings.ssh_identity.clone().map(PathBuf::from));
+        credentials::register_workspace_sync(cx.weak_entity(), cx);
         theme::apply(settings.appearance, settings.theme_palette, window, cx);
         cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.appearance == Appearance::System {
@@ -418,10 +422,54 @@ impl Workspace {
             workspace_open: false,
             page: Page::Workspace,
             open_focus,
+            credentials_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
             about_focus: cx.focus_handle(),
             back_focus: cx.focus_handle(),
         }
+    }
+
+    pub(super) fn update_ssh_identity(
+        &mut self,
+        path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.settings.clone();
+        next.ssh_identity = path.map(PathBuf::into_os_string);
+        self.change_settings(next, window, cx);
+    }
+
+    fn open_credentials(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let mut workspace_roots = Vec::new();
+        let mut seen_repos = std::collections::HashSet::new();
+        let mut cwd = None;
+        if let Some(folder) = self.active_folder() {
+            let view = folder.read(cx);
+            cwd = Some(view.root().to_path_buf());
+            if let Some(active) = view.action_target()
+                && seen_repos.insert(active.common_git_dir.clone())
+            {
+                workspace_roots.push(active.root_path);
+            }
+            for (tree, _) in view.targets() {
+                if workspace_roots.len() >= 64 {
+                    break;
+                }
+                if seen_repos.insert(tree.common_git_dir.clone()) {
+                    workspace_roots.push(tree.root_path.clone());
+                }
+            }
+        }
+        credentials::open_credentials_dialog(
+            credentials::CredentialsDialogOptions {
+                cwd,
+                workspace_roots,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
     }
 
     fn apply_language(language: Language) {
@@ -1031,6 +1079,12 @@ impl Workspace {
             };
             bar = bar.child(div().flex_1());
         }
+        let session_accounts = crate::git::credentials::session_account_count();
+        let cred_label: SharedString = if session_accounts > 0 {
+            format!("{} ({session_accounts})", message("credentials_title")).into()
+        } else {
+            message("credentials_title")
+        };
         bar.child(
             Button::new("repository-actions")
                 .ghost()
@@ -1041,6 +1095,17 @@ impl Workspace {
                 .track_focus(&self.actions_focus)
                 .disabled(self.busy)
                 .on_click(cx.listener(|this, _, w, cx| this.manage_repository(w, cx))),
+        )
+        .child(
+            Button::new("remote-credentials")
+                .ghost()
+                .icon(gpui_kit::assets::IconName::KeyRound)
+                .when(!compact_actions, |b| b.label(cred_label.clone()))
+                .accessibility_label(cred_label.clone())
+                .tooltip(cred_label)
+                .track_focus(&self.credentials_focus)
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, _, w, cx| this.open_credentials(w, cx))),
         )
         .child(
             Button::new("settings")
@@ -1112,6 +1177,7 @@ impl Workspace {
                     )
                 },
             ))
+            .child(self.credentials_setting_group(cx))
             .child(
                 h_flex().child(
                     Button::new("open-about")
@@ -1123,6 +1189,71 @@ impl Workspace {
                 ),
             )
             .overflow_y_scrollbar()
+    }
+
+    fn credentials_setting_group(&self, cx: &Context<Self>) -> impl IntoElement {
+        let count = crate::git::credentials::session_account_count();
+        let https_summary: SharedString = if count > 0 {
+            t!("credentials_settings_summary_accounts", count = count)
+                .into_owned()
+                .into()
+        } else {
+            message("credentials_settings_summary_none")
+        };
+        let ssh_summary: SharedString = match crate::git::credentials::active_ssh_identity() {
+            Some(path) => t!(
+                "credentials_ssh_selected",
+                path = dunce::simplified(&path).display()
+            )
+            .into_owned()
+            .into(),
+            None => message("credentials_ssh_system_default"),
+        };
+        let label = message("credentials_dialog_title");
+        div()
+            .id("settings-credentials")
+            .role(Role::Group)
+            .aria_label(label.clone())
+            .child(
+                GroupBox::new()
+                    .gap_2()
+                    .title(Label::new(label).font_weight(FontWeight::MEDIUM))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        Label::new(https_summary)
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                                    .child(
+                                        Label::new(ssh_summary)
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .whitespace_normal(),
+                                    ),
+                            )
+                            .child(
+                                h_flex().child(
+                                    Button::new("settings-manage-credentials")
+                                        .outline()
+                                        .small()
+                                        .icon(assets::IconName::KeyRound)
+                                        .label(message("credentials_settings_manage"))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.open_credentials(w, cx);
+                                        })),
+                                ),
+                            ),
+                    ),
+            )
     }
 
     fn about_view(&self, cx: &Context<Self>) -> impl IntoElement {

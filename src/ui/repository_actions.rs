@@ -2,10 +2,12 @@ use super::{
     LatestGitRead, Page, Workspace,
     conflicts::OpenOperations,
     context_menu::{attach, confirm_target, copy_item, target_item},
+    credentials::{CredentialsDialogOptions, CredentialsTab, open_credentials_dialog},
     heading, message, panel_feedback,
 };
 use crate::git::{
     GitError, Mode, Progress,
+    credentials::{self, CredentialTarget, TransportKind},
     refs::{RefAction, RefState},
     repository::{RefreshBatch, RefreshQueue, Worktree, WriteError},
     sparse::{
@@ -2159,9 +2161,28 @@ impl Render for RepositoryActions {
                 result.into(),
             )
         });
-        let footer = panel_feedback(progress, notice).px_4().when_some(
-            self.recover_path.clone(),
-            |bar, path| {
+        let auth_failed = matches!(
+            &self.status,
+            Status::Failed(WriteError::Git(e))
+                if credentials::is_auth_failure(e, None)
+                    || matches!(self.action, Action::Fetch | Action::Pull | Action::Push | Action::Clone)
+                        && matches!(e, GitError::Exit { diagnostic, .. } if diagnostic.to_ascii_lowercase().contains("permission denied"))
+        );
+        let footer = panel_feedback(progress, notice)
+            .px_4()
+            .when(auth_failed, |bar| {
+                bar.right(
+                    Button::new("repo-auth-credentials")
+                        .small()
+                        .outline()
+                        .icon(assets::IconName::KeyRound)
+                        .label(message("dashboard_batch_sign_in_item"))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.open_credentials_for_action(w, cx);
+                        })),
+                )
+            })
+            .when_some(self.recover_path.clone(), |bar, path| {
                 bar.right(
                     Button::new("open-created-tree")
                         .small()
@@ -2170,8 +2191,7 @@ impl Render for RepositoryActions {
                             cx.listener(move |_, _, _, cx| cx.emit(OpenDestination(path.clone()))),
                         ),
                 )
-            },
-        );
+            });
         div()
             .size_full()
             .min_h_0()
@@ -2179,6 +2199,76 @@ impl Render for RepositoryActions {
             .flex_col()
             .child(scroll_repository_column(panel))
             .child(repository_column().child(footer))
+    }
+}
+
+impl RepositoryActions {
+    fn open_credentials_for_action(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.action == Action::Clone {
+            let source = self
+                .fields
+                .first()
+                .map(|f| f.value(cx).to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let prefill = CredentialTarget::parse(&source);
+            let initial_tab = match prefill.as_ref().map(|t| t.transport) {
+                Some(TransportKind::Ssh) => CredentialsTab::Ssh,
+                _ => CredentialsTab::Https,
+            };
+            let workspace_roots = self
+                .tree
+                .as_ref()
+                .map(|t| vec![t.root_path.clone()])
+                .unwrap_or_default();
+            open_credentials_dialog(
+                CredentialsDialogOptions {
+                    initial_tab,
+                    cwd: self.tree.as_ref().map(|t| t.root_path.clone()),
+                    workspace_roots,
+                    prefill_target: prefill,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            return;
+        }
+        let cwd = self.tree.as_ref().map(|t| t.root_path.clone());
+        let remote = self
+            .fields
+            .first()
+            .map(|f| f.value(cx))
+            .filter(|v| !v.is_empty());
+        let is_push = self.action == Action::Push;
+        let lookup_cwd = cwd.clone();
+        let task = cx.background_executor().spawn(async move {
+            let (Some(dir), Some(remote)) = (lookup_cwd, remote) else {
+                return None;
+            };
+            credentials::remote_target(&dir, &remote, is_push)
+        });
+        cx.spawn_in(w, async move |_, cx| {
+            let prefill = task.await;
+            let _ = cx.update(|w, cx| {
+                let initial_tab = match prefill.as_ref().map(|t| t.transport) {
+                    Some(TransportKind::Ssh) => CredentialsTab::Ssh,
+                    _ => CredentialsTab::Https,
+                };
+                let workspace_roots = cwd.iter().cloned().collect();
+                open_credentials_dialog(
+                    CredentialsDialogOptions {
+                        initial_tab,
+                        cwd,
+                        workspace_roots,
+                        prefill_target: prefill,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 }
 

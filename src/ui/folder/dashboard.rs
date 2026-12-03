@@ -223,6 +223,7 @@ impl FolderView {
         self.overview.search.update(cx, |input, cx| {
             input.set_placeholder(message("dashboard_search"), w, cx);
         });
+        self.batch.update_language(w, cx);
     }
 
     pub(in crate::ui) fn show_dashboard(&mut self, cx: &mut Context<Self>) {
