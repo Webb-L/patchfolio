@@ -5,10 +5,18 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::ignore::FolderRules;
 use super::path::{
     DirectoryEntry, EntryKind, FileIdentity, FileScope, open_file, stale, unsafe_path,
 };
 use super::platform::{Stage, create_file, entry_names, rename, require_plain_dir};
+
+#[derive(Clone, Debug)]
+pub(crate) struct ListedEntry {
+    pub entry: DirectoryEntry,
+    pub hidden: bool,
+    pub ignored: bool,
+}
 
 impl FileScope {
     pub(crate) fn entries(
@@ -18,6 +26,41 @@ impl FileScope {
     ) -> io::Result<Vec<DirectoryEntry>> {
         let dir = self.directory(path)?;
         self.entries_in(&dir, path, cancel)
+    }
+
+    pub(crate) fn listed_entries(
+        &self,
+        path: &Path,
+        cancel: Option<&AtomicBool>,
+    ) -> io::Result<Vec<ListedEntry>> {
+        let dir = self.directory(path)?;
+        let entries = self.entries_in(&dir, path, cancel)?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rules = FolderRules::for_listing(self, path, &dir, cancel);
+        let mut listed = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+                return Ok(Vec::new());
+            }
+            let ignored = rules.as_ref().is_some_and(|(rules, parent_ignored)| {
+                *parent_ignored || rules.ignored(&entry.path, entry.kind == EntryKind::Directory)
+            });
+            let hidden = entry.hidden;
+            #[cfg(target_os = "macos")]
+            let hidden = hidden
+                || entry
+                    .path
+                    .file_name()
+                    .is_some_and(|name| super::platform::has_hidden_flag(&dir, name));
+            listed.push(ListedEntry {
+                hidden,
+                ignored,
+                entry,
+            });
+        }
+        Ok(listed)
     }
 
     pub(super) fn entries_in(
@@ -33,9 +76,6 @@ impl FileScope {
             }
             let name = name?;
             let path = path.join(&name);
-            if self.check_path(&path).is_err() {
-                continue;
-            }
             match self.entry_in(dir, &name, path) {
                 Ok(item) => result.push(item),
                 Err(error)

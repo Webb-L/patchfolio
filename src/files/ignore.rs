@@ -1,4 +1,4 @@
-use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ::ignore::gitignore::{Gitignore, GitignoreBuilder, Glob};
 use cap_fs_ext::DirExt;
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::path::{FileScope, open_file, unsafe_path};
 use crate::git::repository::{Worktree, git_config_path};
@@ -40,6 +41,27 @@ struct RuleFile {
     source: PathBuf,
     patterns: Vec<String>,
     matcher: Gitignore,
+}
+
+struct MatchedRule<'a> {
+    file: &'a RuleFile,
+    glob: &'a Glob,
+}
+
+impl MatchedRule<'_> {
+    fn ignored(&self) -> bool {
+        !self.glob.is_whitelist()
+    }
+
+    fn detail(self) -> Option<IgnoreMatch> {
+        let line: usize = self.glob.from()?.to_str()?.parse().ok()?;
+        Some(IgnoreMatch {
+            source: self.file.source.clone(),
+            line,
+            pattern: self.file.patterns.get(line - 1)?.clone(),
+            ignored: self.ignored(),
+        })
+    }
 }
 
 impl RuleFile {
@@ -83,15 +105,11 @@ impl RuleFile {
         })
     }
 
-    fn matching(&self, path: &Path, directory: bool) -> Option<IgnoreMatch> {
+    fn matching(&self, path: &Path, directory: bool) -> Option<MatchedRule<'_>> {
         let result = self.matcher.matched(path, directory);
-        let matched = result.inner()?;
-        let line: usize = matched.from()?.to_str()?.parse().ok()?;
-        Some(IgnoreMatch {
-            source: self.source.clone(),
-            line,
-            pattern: self.patterns.get(line - 1)?.clone(),
-            ignored: !matched.is_whitelist(),
+        Some(MatchedRule {
+            file: self,
+            glob: result.inner()?,
         })
     }
 }
@@ -102,7 +120,7 @@ struct GitRules {
 }
 
 impl GitRules {
-    fn new(scope: &FileScope, worktree: Worktree) -> io::Result<Self> {
+    fn new(scope: &FileScope, worktree: Worktree, relative: &Path) -> io::Result<Self> {
         let root = &worktree.root_path;
         let case = execute(
             root,
@@ -134,7 +152,7 @@ impl GitRules {
             if let Some(text) = text {
                 excludes.push(RuleFile::compile(
                     path,
-                    root,
+                    relative,
                     &text,
                     case_insensitive,
                     &mut Vec::new(),
@@ -152,7 +170,7 @@ impl GitRules {
         if let Some(text) = info_rule {
             excludes.push(RuleFile::compile(
                 path,
-                root,
+                relative,
                 &text,
                 case_insensitive,
                 &mut Vec::new(),
@@ -201,6 +219,44 @@ pub(super) struct FolderRules {
 }
 
 impl FolderRules {
+    pub(super) fn for_listing(
+        scope: &FileScope,
+        path: &Path,
+        directory: &Dir,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Arc<Self>, bool)> {
+        let ancestors: Vec<_> = path.ancestors().collect();
+        let mut rules: Option<Arc<Self>> = None;
+        let mut ignored_by_git = false;
+        let mut ignored_by_ignore = false;
+        for relative in ancestors.into_iter().rev() {
+            if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+                return None;
+            }
+            if let Some(parent) = &rules {
+                if let Some(matched) = parent.matching_ignore(relative, true) {
+                    ignored_by_ignore |= matched.ignored();
+                } else {
+                    ignored_by_git |= parent
+                        .matching_git(relative, true)
+                        .is_some_and(|matched| matched.ignored());
+                }
+            }
+            let ancestor;
+            let dir = if relative == path {
+                directory
+            } else {
+                ancestor = scope.directory_unchecked_root(relative).ok()?;
+                &ancestor
+            };
+            let current = Self::load(scope, relative, Some(dir), rules, None).ok()?;
+            // Once inside a nested worktree, the outer Git rules no longer apply.
+            ignored_by_git &= !current.git_boundary;
+            rules = Some(current);
+        }
+        rules.map(|rules| (rules, ignored_by_ignore || ignored_by_git))
+    }
+
     pub(super) fn load(
         scope: &FileScope,
         relative: &Path,
@@ -225,7 +281,7 @@ impl FolderRules {
             });
         let git_boundary = worktree.is_some();
         let git = match worktree {
-            Some(worktree) => Some(Arc::new(GitRules::new(scope, worktree)?)),
+            Some(worktree) => Some(Arc::new(GitRules::new(scope, worktree, relative)?)),
             None => parent.as_ref().and_then(|parent| parent.git.clone()),
         };
         let load = |name: &str, case_insensitive| -> io::Result<Option<RuleFile>> {
@@ -245,7 +301,7 @@ impl FolderRules {
             };
             content
                 .map(|text| {
-                    RuleFile::compile(source, &base, &text, case_insensitive, &mut Vec::new())
+                    RuleFile::compile(source, relative, &text, case_insensitive, &mut Vec::new())
                 })
                 .transpose()
         };
@@ -265,7 +321,7 @@ impl FolderRules {
 
     pub(super) fn ignored(&self, path: &Path, is_directory: bool) -> bool {
         self.matching(path, is_directory, true)
-            .is_some_and(|rule| rule.ignored)
+            .is_some_and(|rule| rule.ignored())
     }
 
     fn ancestors(&self) -> impl Iterator<Item = (&Self, bool)> {
@@ -276,18 +332,24 @@ impl FolderRules {
         })
     }
 
-    fn matching(&self, path: &Path, is_directory: bool, with_ignore: bool) -> Option<IgnoreMatch> {
-        if with_ignore {
-            for (level, _) in self.ancestors() {
-                if let Some(matched) = level
-                    .ignore_file
-                    .as_ref()
-                    .and_then(|file| file.matching(path, is_directory))
-                {
-                    return Some(matched);
-                }
-            }
-        }
+    fn matching(
+        &self,
+        path: &Path,
+        is_directory: bool,
+        with_ignore: bool,
+    ) -> Option<MatchedRule<'_>> {
+        with_ignore
+            .then(|| self.matching_ignore(path, is_directory))
+            .flatten()
+            .or_else(|| self.matching_git(path, is_directory))
+    }
+
+    fn matching_ignore(&self, path: &Path, is_directory: bool) -> Option<MatchedRule<'_>> {
+        self.ancestors()
+            .find_map(|(level, _)| level.ignore_file.as_ref()?.matching(path, is_directory))
+    }
+
+    fn matching_git(&self, path: &Path, is_directory: bool) -> Option<MatchedRule<'_>> {
         for (level, _) in self.ancestors().take_while(|(_, in_git)| *in_git) {
             if let Some(matched) = level
                 .git_file
@@ -338,13 +400,7 @@ impl FileScope {
             return Err(unsafe_path());
         }
         let mut diagnostics = Vec::new();
-        RuleFile::compile(
-            rule_file.to_owned(),
-            &context,
-            draft,
-            false,
-            &mut diagnostics,
-        )?;
+        RuleFile::compile(rule_file.to_owned(), base, draft, false, &mut diagnostics)?;
         let target = base.join(relative_target);
         let tracked = if rule_name == ".gitignore" {
             self.worktrees()
@@ -384,10 +440,9 @@ impl FileScope {
         while let Some(component) = components.next() {
             current.push(component.as_os_str());
             let last = components.peek().is_none();
-            let absolute = self.root().join(&current);
-            let result = rules.matching(&absolute, !last || is_directory, rule_name == ".ignore");
-            if last || result.as_ref().is_some_and(|rule| rule.ignored) {
-                matched = result;
+            let result = rules.matching(&current, !last || is_directory, rule_name == ".ignore");
+            if last || result.as_ref().is_some_and(MatchedRule::ignored) {
+                matched = result.and_then(MatchedRule::detail);
                 break;
             }
             let dir = match self.directory_unchecked_root(&current) {

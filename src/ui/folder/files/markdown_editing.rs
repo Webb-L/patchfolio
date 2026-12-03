@@ -294,5 +294,10 @@ fn command_format_preserves_body_and_uses_explicit_marker() {
     let source = Format::Command.markup(body);
     let block = current_block(&source, 1).expect("inserted command block should be runnable");
     assert_eq!(block.command, body);
-    assert!(current_block("```sh\nprintf ordinary\n```", 0).is_none());
+    let fence = if cfg!(windows) {
+        "\n````run-powershell\n"
+    } else {
+        "\n````run-sh\n"
+    };
+    assert!(source.starts_with(fence));
 }

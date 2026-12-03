@@ -86,6 +86,18 @@ pub(super) fn is_reparse_point(_: &Metadata) -> bool {
 }
 
 #[cfg(unix)]
+pub(super) fn is_hidden(_: &Metadata) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn has_hidden_flag(dir: &Dir, name: &OsStr) -> bool {
+    const UF_HIDDEN: u32 = 0x0000_8000;
+    rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|metadata| metadata.st_flags & UF_HIDDEN != 0)
+}
+
+#[cfg(unix)]
 pub(super) fn entry_names(dir: &Dir) -> io::Result<impl Iterator<Item = io::Result<OsString>>> {
     Ok(dir
         .entries()?
@@ -109,7 +121,7 @@ pub(super) fn rename(
 }
 
 #[cfg(windows)]
-pub(super) use windows::{entry_names, is_reparse_point, rename};
+pub(super) use windows::{entry_names, is_hidden, is_reparse_point, rename};
 
 #[cfg(windows)]
 mod recycle;
@@ -134,9 +146,9 @@ mod windows {
         NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError, UNICODE_STRING,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo,
-        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SYNCHRONIZE,
+        DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileAttributeTagInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -189,6 +201,10 @@ mod windows {
 
     pub(crate) fn is_reparse_point(metadata: &Metadata) -> bool {
         metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+
+    pub(crate) fn is_hidden(metadata: &Metadata) -> bool {
+        metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
     }
 
     fn nt_error(status: NTSTATUS) -> io::Error {

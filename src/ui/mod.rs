@@ -973,7 +973,7 @@ impl Workspace {
                             tab.icon(icon)
                                 .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
                         } else {
-                            tab.prefix(div().pl_2().child(icon.small())).label(label)
+                            tab.child(h_flex().gap_2().child(icon.small()).child(label))
                         }
                     })),
             );

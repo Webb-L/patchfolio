@@ -4,35 +4,90 @@ use std::{
 };
 
 use super::{
-    BlockNode, FileScope, RefreshQueue, RunBlock, blocks, claim_run, current_block,
-    load_preview_images, local_link, metadata, visit,
+    FileScope, Kind, RefreshQueue, RunBlock, claim_run, current_block, load_preview_images,
+    local_link, metadata,
 };
 
 #[test]
-fn markdown_marks_only_exact_platform_fences_as_runnable() {
+fn markdown_fences_use_the_matching_platform_interpreter() {
+    for (markers, kind, supported) in [
+        (&["sh", "shell", "run-sh"][..], Kind::Sh, cfg!(unix)),
+        (&["bash", "run-bash"][..], Kind::Bash, cfg!(unix)),
+        (&["zsh", "run-zsh"][..], Kind::Zsh, cfg!(unix)),
+        (
+            &["powershell", "ps1", "run-powershell"][..],
+            Kind::PowerShell,
+            cfg!(windows),
+        ),
+    ] {
+        for &marker in markers {
+            let prefix = "Example\n\n";
+            let command = "first\nsecond";
+            let source = format!("{prefix}```{marker}\n{command}\n```\n");
+            let expected = supported.then(|| RunBlock {
+                kind,
+                command: command.to_owned(),
+                language: Some(marker.into()),
+            });
+            assert!(current_block(&source, prefix.len()) == expected, "{marker}");
+        }
+    }
+}
+
+#[test]
+fn markdown_fences_with_metadata_or_without_commands_are_not_runnable() {
     let marker = if cfg!(windows) {
         "run-powershell"
     } else {
         "run-sh"
     };
+    for source in [
+        format!("```{marker} info\ninvalid\n```\n"),
+        format!("```{marker}\n \n```\n"),
+        "```\nplain\n```\n".to_owned(),
+        "```python\nplain\n```\n".to_owned(),
+        "```shell-session\n$ pwd\n/home\n```\n".to_owned(),
+    ] {
+        assert!(current_block(&source, 0).is_none(), "{source}");
+    }
+}
+
+#[test]
+fn inline_commands_use_source_byte_offsets_in_nested_markdown() {
+    let (marker, kind) = if cfg!(windows) {
+        ("run-powershell", Kind::PowerShell)
+    } else {
+        ("run-sh", Kind::Sh)
+    };
     let source = format!(
-        "```sh\nplain\n```\n\n```{marker} info\ninvalid\n```\n\n```{marker}\nfirst\nsecond\n```\n"
+        "# 标题 `echo heading`\n\n段落 `echo 你好`，空白 `  ` 与转义 \\`escaped\\`。\n\n\
+         - `echo list`\n\n| 内容 |\n| --- |\n| `echo table` |\n\n\
+         ```text\n`ordinary`\n```\n\n```{marker}\necho fenced\n```\n"
     );
-    let mut commands = Vec::new();
-    visit(&blocks(&source), &mut |block| {
-        if let BlockNode::Custom { node, .. } = block {
-            let range = node.source_range().unwrap();
-            let run = node.data::<RunBlock>().unwrap();
-            commands.push((range.start, run.command.clone()));
-        }
-    });
-    assert_eq!(
-        commands,
-        vec![(
-            source.rfind(&format!("```{marker}\n")).unwrap(),
-            "first\nsecond".to_owned()
-        )]
-    );
+    let dir = tempfile::tempdir().unwrap();
+    let (queue, _) = RefreshQueue::channel();
+    let scope = FileScope::new(dir.path().to_owned(), Vec::new(), queue).unwrap();
+    let commands = metadata(
+        &source,
+        &scope,
+        Path::new("readme.md"),
+        &AtomicBool::new(false),
+    )
+    .commands;
+    for text in ["echo heading", "echo 你好", "echo list", "echo table"] {
+        let offset = source.find(&format!("`{text}`")).unwrap();
+        let expected = RunBlock {
+            kind,
+            command: text.to_owned(),
+            language: None,
+        };
+        assert!(commands.get(&offset) == Some(&expected), "{text}");
+        assert!(current_block(&source, offset) == Some(expected), "{text}");
+        assert!(current_block(&source, offset + 1).is_none());
+    }
+    let fence = source.find(&format!("```{marker}")).unwrap();
+    assert_eq!(commands[&fence].command, "echo fenced");
+    assert_eq!(commands.len(), 5);
 }
 
 #[test]
@@ -125,4 +180,13 @@ fn markdown_discovers_and_loads_only_scoped_local_images() {
     assert_eq!(cached[&paths[0]], images[&paths[0]]);
     canceled.store(true, Ordering::Release);
     assert!(load_preview_images(&scope, paths, &images, &canceled).is_none());
+}
+
+#[test]
+fn markdown_opens_in_preview_unless_locating_source_text() {
+    use super::{MarkdownPage, Mode};
+
+    assert!(MarkdownPage::default().mode == Mode::Preview);
+    assert!(Mode::for_open(false) == Mode::Preview);
+    assert!(Mode::for_open(true) == Mode::Edit);
 }

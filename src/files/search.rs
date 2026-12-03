@@ -161,10 +161,7 @@ impl FileScope {
                 }
                 if !matches!(entry.kind, EntryKind::Directory | EntryKind::File)
                     || rules.as_ref().is_some_and(|rules| {
-                        rules.ignored(
-                            &self.root().join(&entry.path),
-                            entry.kind == EntryKind::Directory,
-                        )
+                        rules.ignored(&entry.path, entry.kind == EntryKind::Directory)
                     })
                 {
                     continue;

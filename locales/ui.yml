@@ -1539,6 +1539,9 @@ files_find_content:
 files_folder:
   en: "Folder"
   zh-CN: "文件夹"
+files_hidden:
+  en: "Hidden"
+  zh-CN: "隐藏"
 files_ignore_ignored:
   en: "Ignored"
   zh-CN: "已忽略"
@@ -1557,6 +1560,9 @@ files_ignore_tracked:
 files_ignore_unmatched:
   en: "No matching rule"
   zh-CN: "未命中规则"
+files_matches_ignore:
+  en: "Matches ignore rules"
+  zh-CN: "命中忽略规则"
 files_image_invalid:
   en: "This image could not be decoded."
   zh-CN: "无法解码这张图片。"
@@ -1690,23 +1696,20 @@ files_command_changed:
   en: "The command or directory changed. Review it before confirming again."
   zh-CN: "命令或目录已变更，请重新核对后确认。"
 files_command_execute:
-  en: "Run"
-  zh-CN: "执行"
-files_command_exit:
-  en: "Exit status"
-  zh-CN: "退出状态"
+  en: "Run in Terminal"
+  zh-CN: "在终端中执行"
+files_command_launch_failed:
+  en: "Could not open the system terminal."
+  zh-CN: "无法打开系统终端。"
+files_command_launching:
+  en: "Opening the system terminal…"
+  zh-CN: "正在打开系统终端…"
 files_command_permission:
-  en: "The command runs as the current system user in the working directory below."
-  zh-CN: "命令在下方工作目录中以当前系统用户权限执行。"
-files_command_stderr:
-  en: "Standard error"
-  zh-CN: "标准错误"
-files_command_stdout:
-  en: "Standard output"
-  zh-CN: "标准输出"
-files_command_truncated:
-  en: "Output was truncated. Showing the latest output."
-  zh-CN: "输出已截断，仅显示末尾。"
+  en: "The terminal runs this command with %{interpreter} as the current system user in the working directory below."
+  zh-CN: "终端将在下方工作目录中通过 %{interpreter} 以当前系统用户权限执行命令。"
+files_command_terminal_close:
+  en: "Press Enter to close this terminal."
+  zh-CN: "按 Enter 键关闭终端。"
 files_command_view:
   en: "View Command"
   zh-CN: "查看命令"
@@ -1722,6 +1725,9 @@ files_md_code:
 files_md_command:
   en: "Insert Runnable Code Block"
   zh-CN: "插入可运行代码块"
+files_md_copy_code:
+  en: "Copy code"
+  zh-CN: "复制代码"
 files_md_edit:
   en: "Edit"
   zh-CN: "编辑"

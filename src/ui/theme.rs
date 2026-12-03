@@ -21,6 +21,26 @@ pub(super) fn swatch(palette: ThemePalette, dark: bool) -> Hsla {
     rgb(Palette::for_theme(palette).primary[usize::from(dark)]).into()
 }
 
+const IGNORED_FILE_FOREGROUND: [u32; 2] = [0x4d355a, 0xd8c5e6];
+const HIDDEN_FILE_OPACITY: f32 = 0.8;
+const IGNORED_FILE_OPACITY: f32 = 0.82;
+const HIDDEN_IGNORED_FILE_OPACITY: f32 = 0.79;
+
+pub(super) fn file_tree_foreground(theme: &Theme, hidden: bool, ignored: bool) -> Hsla {
+    if ignored {
+        let color: Hsla = rgb(IGNORED_FILE_FOREGROUND[usize::from(theme.mode.is_dark())]).into();
+        color.opacity(if hidden {
+            HIDDEN_IGNORED_FILE_OPACITY
+        } else {
+            IGNORED_FILE_OPACITY
+        })
+    } else if hidden {
+        theme.foreground.opacity(HIDDEN_FILE_OPACITY)
+    } else {
+        theme.foreground
+    }
+}
+
 pub(super) fn apply(
     appearance: Appearance,
     palette: ThemePalette,
@@ -281,7 +301,10 @@ impl Palette {
 
 #[cfg(test)]
 mod tests {
-    use super::{OPTIONS, Palette};
+    use super::{
+        HIDDEN_FILE_OPACITY, HIDDEN_IGNORED_FILE_OPACITY, IGNORED_FILE_FOREGROUND,
+        IGNORED_FILE_OPACITY, OPTIONS, Palette,
+    };
 
     fn channels(color: u32) -> [f64; 3] {
         [16, 8, 0].map(|shift| f64::from((color >> shift) & 0xff) / 255.0)
@@ -299,6 +322,33 @@ mod tests {
                 linear * weight
             })
             .sum()
+    }
+
+    #[test]
+    fn hidden_and_ignored_file_names_remain_readable() {
+        for (name, palette) in OPTIONS {
+            let colors = Palette::for_theme(palette);
+            for (mode, ignored) in IGNORED_FILE_FOREGROUND.into_iter().enumerate() {
+                for surface in [colors.sidebar, colors.hover, colors.selected] {
+                    let rgb = channels(surface[mode]);
+                    let background = luminance(rgb);
+                    for (color, opacity) in [
+                        (colors.foreground[mode], HIDDEN_FILE_OPACITY),
+                        (ignored, IGNORED_FILE_OPACITY),
+                        (ignored, HIDDEN_IGNORED_FILE_OPACITY),
+                    ] {
+                        let foreground = channels(color);
+                        let opacity = f64::from(opacity);
+                        let blended = luminance(std::array::from_fn(|i| {
+                            foreground[i] * opacity + rgb[i] * (1.0 - opacity)
+                        }));
+                        let ratio =
+                            (background.max(blended) + 0.05) / (background.min(blended) + 0.05);
+                        assert!(ratio >= 4.5, "{name}, mode {mode}, {ratio:.2}:1");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

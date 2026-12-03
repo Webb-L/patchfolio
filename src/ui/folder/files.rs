@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
-    files::{DirectoryEntry, EntryKind, FilePreview, FileScope, SearchHit, TextDocument},
-    ui::context_menu,
+    files::{
+        DirectoryEntry, EntryKind, FilePreview, FileScope, ListedEntry, SearchHit, TextDocument,
+    },
+    ui::{context_menu, theme},
 };
 use gpui_kit::{
     base::Toolbar,
@@ -9,7 +11,7 @@ use gpui_kit::{
         Disableable, Selectable, WindowExt, h_flex,
         input::{
             Copy, Cut, Editor, EditorState, IndentInline, Input, InputEditsEvent, OutdentInline,
-            Paste, Position, Replace, Search, Undo,
+            Paste, Position, Search, Undo,
         },
         label::Label,
         scroll::ScrollableElement,
@@ -106,12 +108,12 @@ pub(super) struct FilesPage {
     scope_request: u64,
     scope_loading: bool,
     fields: Option<Fields>,
-    dirs: BTreeMap<PathBuf, Vec<DirectoryEntry>>,
+    dirs: BTreeMap<PathBuf, Vec<ListedEntry>>,
     expanded: BTreeSet<PathBuf>,
     loading: BTreeMap<PathBuf, u64>,
     directory_request: u64,
     directory_cancel: Arc<AtomicBool>,
-    rows: Vec<(usize, DirectoryEntry)>,
+    rows: Vec<(usize, ListedEntry)>,
     cursor: usize,
     tree_hidden: bool,
     tree_scroll: Option<UniformListScrollHandle>,
@@ -239,8 +241,9 @@ impl FilesPage {
             };
             let depth = *depth;
             self.rows.push((depth, entry.clone()));
-            if self.expanded.contains(&entry.path)
-                && let Some(children) = self.dirs.get(&entry.path)
+            let path = &entry.entry.path;
+            if self.expanded.contains(path)
+                && let Some(children) = self.dirs.get(path)
             {
                 stack.push((depth + 1, children.iter()));
             }
@@ -252,7 +255,7 @@ impl FilesPage {
         &mut self,
         generation: u64,
         request: u64,
-        results: Vec<(PathBuf, io::Result<Vec<DirectoryEntry>>)>,
+        results: Vec<(PathBuf, io::Result<Vec<ListedEntry>>)>,
     ) -> bool {
         if generation != self.generation {
             return false;
@@ -485,7 +488,7 @@ impl FolderView {
                 .into_iter()
                 .take_while(|_| !cancel.load(Ordering::Acquire))
                 .map(|path| {
-                    let entries = scope.entries(&path, Some(&cancel));
+                    let entries = scope.listed_entries(&path, Some(&cancel));
                     (path, entries)
                 })
                 .collect()
@@ -614,7 +617,7 @@ impl FolderView {
                             cx,
                         );
                         this.files.ignore.invalidate();
-                        this.files.markdown.reset(cx);
+                        this.files.markdown.reset(position.is_some(), cx);
                         this.files.tree_hidden = true;
                         this.files.search.hide();
                         let text = this
@@ -866,13 +869,27 @@ impl FolderView {
         cx: &mut Context<Self>,
     ) {
         self.files.search.invalidate_results();
-        self.reload_file_dirs(
-            paths
-                .into_iter()
-                .filter_map(|path| path.parent().map(Path::to_owned))
-                .collect(),
-            cx,
-        );
+        let mut directories = BTreeSet::new();
+        for path in paths {
+            let Some(parent) = path.parent() else {
+                continue;
+            };
+            directories.insert(parent.to_owned());
+            if matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(".gitignore" | ".ignore")
+            ) {
+                directories.extend(
+                    self.files
+                        .dirs
+                        .keys()
+                        .chain(self.files.loading.keys())
+                        .filter(|path| path.starts_with(parent))
+                        .cloned(),
+                );
+            }
+        }
+        self.reload_file_dirs(directories, cx);
     }
 
     fn activate_file_entry(
@@ -901,9 +918,10 @@ impl FolderView {
     }
 
     fn file_tree_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some((depth, entry)) = self.files.rows.get(self.files.cursor).cloned() else {
+        let Some((depth, row)) = self.files.rows.get(self.files.cursor).cloned() else {
             return;
         };
+        let entry = row.entry;
         match event.keystroke.key.as_str() {
             "up" => self.files.cursor = self.files.cursor.saturating_sub(1),
             "down" => self.files.cursor = (self.files.cursor + 1).min(self.files.rows.len() - 1),
@@ -912,7 +930,11 @@ impl FolderView {
             }
             "left" => {
                 if let Some(parent) = entry.path.parent()
-                    && let Some(index) = self.files.rows.iter().position(|(_, r)| r.path == parent)
+                    && let Some(index) = self
+                        .files
+                        .rows
+                        .iter()
+                        .position(|(_, r)| r.entry.path == parent)
                 {
                     self.files.cursor = index;
                 }
@@ -977,7 +999,8 @@ impl FolderView {
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         range
                             .filter_map(|index| {
-                                this.files.rows.get(index).map(|(depth, entry)| {
+                                this.files.rows.get(index).map(|(depth, row)| {
+                                    let entry = &row.entry;
                                     let name = entry
                                         .path
                                         .file_name()
@@ -991,6 +1014,24 @@ impl FolderView {
                                                 && doc.path == entry.path
                                         });
                                     let directory = entry.kind == EntryKind::Directory;
+                                    let foreground = theme::file_tree_foreground(
+                                        cx.theme(),
+                                        row.hidden,
+                                        row.ignored,
+                                    );
+                                    let status = match (row.hidden, row.ignored) {
+                                        (true, true) => Some(
+                                            format!(
+                                                "{} · {}",
+                                                message("files_hidden"),
+                                                message("files_matches_ignore"),
+                                            )
+                                            .into(),
+                                        ),
+                                        (true, false) => Some(message("files_hidden")),
+                                        (false, true) => Some(message("files_matches_ignore")),
+                                        (false, false) => None,
+                                    };
                                     let icon = match entry.kind {
                                         EntryKind::Directory if open => {
                                             assets::IconName::FolderOpen
@@ -1036,11 +1077,22 @@ impl FolderView {
                                                         },
                                                     ))
                                                     .child(
-                                                        Icon::new(icon).size(px(15.)).flex_none(),
+                                                        Icon::new(icon)
+                                                            .size(px(15.))
+                                                            .text_color(foreground)
+                                                            .flex_none(),
                                                     )
-                                                    .child(Label::new(name).min_w_0().truncate()),
+                                                    .child(
+                                                        Label::new(name)
+                                                            .text_color(foreground)
+                                                            .min_w_0()
+                                                            .truncate(),
+                                                    ),
                                             )
                                             .accessibility_label(path_label(&entry.path))
+                                            .when_some(status, |button, status| {
+                                                button.tooltip(status)
+                                            })
                                             .on_click(cx.listener(move |this, _, w, cx| {
                                                 this.files.cursor = index;
                                                 w.focus(this.files.tree_focus(), cx);
@@ -1338,6 +1390,8 @@ impl FolderView {
             self.files.markdown.refresh_images(cx);
             let mut paths = self.files.expanded.clone();
             paths.insert(PathBuf::new());
+            self.files.dirs.retain(|path, _| paths.contains(path));
+            self.files.loading.retain(|path, _| paths.contains(path));
             self.reload_file_dirs(paths, cx);
             self.recheck_open_file(w, cx);
         }
@@ -1400,7 +1454,7 @@ impl FolderView {
                             .map(|doc| doc.text.clone())
                             .unwrap_or_default();
                         if original.original().is_none() || content.original().is_none() {
-                            this.files.markdown.reset(cx);
+                            this.files.markdown.reset(false, cx);
                             this.files.ignore.invalidate();
                         }
                         this.files.set_document(
@@ -1521,7 +1575,7 @@ impl FolderView {
                     "files_in_file",
                     assets::IconName::Search,
                 )
-                .on_click(cx.listener(|this, _, w, cx| this.editor_action(Search, w, cx))),
+                .on_click(cx.listener(|this, _, w, cx| this.search_in_file(false, w, cx))),
             )
             .child(
                 file_icon_button(
@@ -1529,7 +1583,7 @@ impl FolderView {
                     "files_replace",
                     assets::IconName::Replace,
                 )
-                .on_click(cx.listener(|this, _, w, cx| this.editor_action(Replace, w, cx))),
+                .on_click(cx.listener(|this, _, w, cx| this.search_in_file(true, w, cx))),
             );
         let editor = context_menu::attach(
             div()
@@ -1553,20 +1607,6 @@ impl FolderView {
                 .capture_action(cx.listener(|this, _: &OutdentInline, w, cx| {
                     this.move_editor_search_focus(true, w, cx);
                 }))
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
-                    match event.keystroke.key.as_str() {
-                        "f6" => {
-                            this.focus_file_tree(w, cx);
-                        }
-                        "s" if event.keystroke.modifiers.platform
-                            || event.keystroke.modifiers.control =>
-                        {
-                            this.save_file(None, w, cx)
-                        }
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                }))
                 .child(
                     Editor::new(self.files.editor())
                         .h(relative(1.))
@@ -1576,6 +1616,7 @@ impl FolderView {
                 ),
             self.editor_menu(readonly, cx),
         );
+        let markdown = markdown::markdown_path(&doc.path);
         div()
             .id("files-document")
             .flex()
@@ -1583,6 +1624,22 @@ impl FolderView {
             .flex_1()
             .min_h_0()
             .min_w_0()
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                let mods = event.keystroke.modifiers;
+                let preview_only = markdown && this.files.markdown.preview_only(w);
+                let search_shortcut =
+                    preview_only && mods.secondary(cx) && mods.number_of_modifiers() == 1;
+                match event.keystroke.key.as_str() {
+                    "f6" => this.focus_file_tree(w, cx),
+                    "s" if mods.platform || mods.control => this.save_file(None, w, cx),
+                    "f" if search_shortcut => this.search_in_file(false, w, cx),
+                    "h" if search_shortcut && !cfg!(target_os = "macos") => {
+                        this.search_in_file(true, w, cx)
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .child(toolbar)
             .child(self.markdown_document(doc, editor.into_any_element(), w, cx))
             .when(ignore::is_ignore_file(&doc.path), |d| {
@@ -1682,10 +1739,13 @@ impl FolderView {
         cx.stop_propagation();
     }
 
-    fn editor_action(&self, action: impl Action + 'static, w: &mut Window, cx: &mut App) {
-        let focus = self.files.editor().read(cx).focus_handle(cx);
-        w.focus(&focus, cx);
-        focus.dispatch_action(&action, w, cx);
+    fn search_in_file(&mut self, replace: bool, w: &Window, cx: &mut Context<Self>) {
+        self.files.markdown.show_editor(w);
+        let replace = replace && !self.file_navigation_busy() && self.files.read.is_none();
+        self.files
+            .editor()
+            .update(cx, |editor, cx| editor.open_search(replace, cx));
+        cx.notify();
     }
 
     fn editor_menu(

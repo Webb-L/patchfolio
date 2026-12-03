@@ -54,7 +54,7 @@ fn directory_refresh_keeps_failed_and_superseded_listings() {
         superseded.clone(),
     ] {
         page.dirs
-            .insert(path.clone(), scope.entries(&path, None).unwrap());
+            .insert(path.clone(), scope.listed_entries(&path, None).unwrap());
     }
     page.expanded = [current.clone(), missing.clone(), superseded.clone()].into();
     page.rebuild_tree();
@@ -77,8 +77,8 @@ fn directory_refresh_keeps_failed_and_superseded_listings() {
         0,
         3,
         vec![
-            (current.clone(), scope.entries(&current, None)),
-            (missing.clone(), scope.entries(&missing, None)),
+            (current.clone(), scope.listed_entries(&current, None)),
+            (missing.clone(), scope.listed_entries(&missing, None)),
             (superseded.clone(), Ok(Vec::new())),
         ],
     ));
@@ -88,7 +88,7 @@ fn directory_refresh_keeps_failed_and_superseded_listings() {
     assert_eq!(
         page.rows
             .iter()
-            .map(|(_, entry)| entry.path.as_path())
+            .map(|(_, row)| row.entry.path.as_path())
             .collect::<Vec<_>>(),
         [
             "current",
@@ -106,7 +106,7 @@ fn directory_refresh_keeps_failed_and_superseded_listings() {
     assert!(old_scope.load(Ordering::Acquire));
     assert!(
         scope
-            .entries(&current, Some(&old_scope))
+            .listed_entries(&current, Some(&old_scope))
             .unwrap()
             .is_empty()
     );

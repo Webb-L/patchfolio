@@ -26,12 +26,22 @@ pub(crate) enum EntryKind {
     Other,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct DirectoryEntry {
     pub path: PathBuf,
     pub kind: EntryKind,
     identity: FileIdentity,
+    pub(super) hidden: bool,
 }
+
+impl PartialEq for DirectoryEntry {
+    fn eq(&self, other: &Self) -> bool {
+        // Display attributes can change without replacing the entry.
+        self.path == other.path && self.kind == other.kind && self.identity == other.identity
+    }
+}
+
+impl Eq for DirectoryEntry {}
 
 impl DirectoryEntry {
     pub(crate) fn is_current(&self, scope: &FileScope) -> io::Result<bool> {
@@ -50,7 +60,7 @@ struct Scope {
     root: PathBuf,
     dir: Dir,
     identity: FileIdentity,
-    metadata: BTreeSet<PathBuf>,
+    relative_metadata: BTreeSet<PathBuf>,
     metadata_ids: BTreeSet<FileIdentity>,
     worktree_roots: BTreeSet<FileIdentity>,
     worktrees: Vec<Worktree>,
@@ -76,15 +86,15 @@ impl FileScope {
         let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
         super::platform::require_plain_dir(&dir)?;
         let identity = FileIdentity::from(&dir.dir_metadata()?);
-        let metadata: BTreeSet<_> = worktrees
+        let relative_metadata: BTreeSet<_> = worktrees
             .iter()
             .flat_map(|tree| [&tree.git_dir, &tree.common_git_dir])
-            .filter(|path| path.starts_with(&root))
-            .cloned()
+            .filter_map(|path| path.strip_prefix(&root).ok())
+            .map(Path::to_owned)
             .collect();
-        let metadata_ids = metadata
+        let metadata_ids = relative_metadata
             .iter()
-            .filter_map(|path| ambient_directory_identity(path).ok())
+            .filter_map(|path| ambient_directory_identity(&root.join(path)).ok())
             .collect();
         let worktree_roots = worktrees
             .iter()
@@ -95,7 +105,7 @@ impl FileScope {
             root,
             dir,
             identity,
-            metadata,
+            relative_metadata,
             metadata_ids,
             worktree_roots,
             worktrees,
@@ -173,6 +183,7 @@ impl FileScope {
             path,
             kind,
             identity,
+            hidden: name.as_encoded_bytes().starts_with(b".") || super::platform::is_hidden(&meta),
         })
     }
 
@@ -218,9 +229,9 @@ impl FileScope {
             _ => true,
         }) || self
             .0
-            .metadata
+            .relative_metadata
             .iter()
-            .any(|meta| self.root().join(path).starts_with(meta))
+            .any(|meta| path.starts_with(meta))
         {
             return Err(unsafe_path());
         }

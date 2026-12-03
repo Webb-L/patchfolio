@@ -10,6 +10,7 @@ mod text;
 
 pub(crate) use export::ExportDestination;
 pub(crate) use ignore::IgnoreCheck;
+pub(crate) use operations::ListedEntry;
 pub(crate) use path::{DirectoryEntry, EntryKind, FileIdentity, FileScope};
 pub(crate) use search::{ReplacePreview, SearchHit, SearchMode};
 pub(crate) use text::{FilePreview, TextDocument};

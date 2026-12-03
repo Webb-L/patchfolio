@@ -26,6 +26,7 @@ assets::icon_assets!(
         ListChevronsUpDown,
         ListFilter,
         ListTree,
+        Play,
         Save,
         Strikethrough,
         Tag,

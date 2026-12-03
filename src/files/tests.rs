@@ -410,6 +410,148 @@ fn content_search_finds_long_lines_and_many_lines_and_stops_after_a_hit() {
 }
 
 #[test]
+fn directory_listing_distinguishes_hidden_names_and_saved_ignore_rules() {
+    let fixture = GitFixture::new();
+    let root = &fixture.repo;
+    fs::write(
+        root.join(".gitignore"),
+        "build/\n!build/keep.txt\n*.tmp\nouter-only.txt\nnested/\n/root-only.log\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".ignore"),
+        ".hidden-ignored\nnotes.log\n!keep.tmp\nnested/ignore-everywhere\n",
+    )
+    .unwrap();
+    fs::write(root.join(".dockerignore"), "docker-only.txt\n").unwrap();
+    fs::create_dir_all(root.join(".git/info")).unwrap();
+    fs::write(root.join(".git/info/exclude"), "local-exclude.log\n").unwrap();
+    fs::create_dir(root.join("build")).unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    fixture.git(&root.join("nested"), ["init", "--template=", "-b", "main"]);
+    fs::write(root.join("nested/.gitignore"), "/nested-only.log\n").unwrap();
+    fs::create_dir(root.join("nested/sub")).unwrap();
+    fs::create_dir(root.join("other")).unwrap();
+    for name in [
+        "plain.txt",
+        ".hidden",
+        ".hidden-ignored",
+        "ignored.tmp",
+        "keep.tmp",
+        "notes.log",
+        "root-only.log",
+        "other/root-only.log",
+        "docker-only.txt",
+        "local-exclude.log",
+        "build/keep.txt",
+        "nested/outer-only.txt",
+        "nested/nested-only.log",
+        "nested/sub/nested-only.log",
+        "nested/ignore-everywhere",
+    ] {
+        fs::write(root.join(name), "").unwrap();
+    }
+    let (scope, _) = scope(root, vec![Worktree::discover(root).unwrap()]);
+    let statuses = |directory| {
+        scope
+            .listed_entries(Path::new(directory), None)
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.entry.path, (item.hidden, item.ignored)))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let top = statuses("");
+    for (name, hidden, ignored) in [
+        ("plain.txt", false, false),
+        ("build", false, true),
+        ("nested", false, true),
+        (".hidden", true, false),
+        (".hidden-ignored", true, true),
+        ("ignored.tmp", false, true),
+        ("keep.tmp", false, false),
+        ("notes.log", false, true),
+        ("root-only.log", false, true),
+        ("docker-only.txt", false, false),
+        ("local-exclude.log", false, true),
+    ] {
+        assert_eq!(top[Path::new(name)], (hidden, ignored), "{name}");
+    }
+    assert_eq!(
+        statuses("build")[Path::new("build/keep.txt")],
+        (false, true)
+    );
+    let nested = statuses("nested");
+    assert_eq!(nested[Path::new("nested/outer-only.txt")], (false, false));
+    assert_eq!(nested[Path::new("nested/nested-only.log")], (false, true));
+    assert_eq!(nested[Path::new("nested/ignore-everywhere")], (false, true));
+    assert_eq!(
+        statuses("nested/sub")[Path::new("nested/sub/nested-only.log")],
+        (false, false)
+    );
+    assert_eq!(
+        statuses("other")[Path::new("other/root-only.log")],
+        (false, false)
+    );
+    assert!(
+        scope
+            .listed_entries(Path::new(""), Some(&AtomicBool::new(true)))
+            .unwrap()
+            .is_empty()
+    );
+
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let path = Path::new("plain.txt");
+        let entry = scope.entry(path).unwrap();
+        #[cfg(windows)]
+        let (command, flag) = ("attrib", "+H");
+        #[cfg(target_os = "macos")]
+        let (command, flag) = ("chflags", "hidden");
+        assert!(
+            std::process::Command::new(command)
+                .arg(flag)
+                .arg(root.join(path))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(entry.is_current(&scope).unwrap());
+        assert_eq!(statuses("")[path], (true, false));
+    }
+}
+
+#[test]
+fn directory_listing_protects_a_git_directory_with_a_custom_name() {
+    let fixture = GitFixture::new();
+    let root = &fixture.repo;
+    fixture.git(
+        root,
+        [
+            "init",
+            "--template=",
+            "--separate-git-dir",
+            "metadata",
+            "nested",
+        ],
+    );
+    fs::write(root.join("metadata-neighbor"), "visible").unwrap();
+    let tree = Worktree::discover(&root.join("nested")).unwrap();
+    let (scope, _) = scope(root, vec![tree]);
+    let entries = scope.listed_entries(Path::new(""), None).unwrap();
+    assert!(
+        !entries
+            .iter()
+            .any(|row| row.entry.path == Path::new("metadata"))
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|row| row.entry.path == Path::new("metadata-neighbor"))
+    );
+    assert!(scope.entries(Path::new("metadata/objects"), None).is_err());
+}
+
+#[test]
 fn ignore_inspection_respects_drafts_parent_pruning_and_docker_rules() {
     let fixture = GitFixture::new();
     let root = &fixture.repo;
