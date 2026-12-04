@@ -392,7 +392,7 @@ impl Workspace {
         let form = cx.new(|cx| RepositoryActions::new(owner, tree, self.refresh.clone(), w, cx));
         cx.subscribe_in(&form, w, |this, _, event: &OpenDestination, w, cx| {
             this.show(Page::Workspace, w, cx);
-            this.open(event.0.clone(), w, cx);
+            this.open(event.0.clone(), super::RepositoryDestination::Add, w, cx);
             this.created = Some(event.0.clone());
             this.actions = None;
         })

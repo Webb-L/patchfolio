@@ -12,9 +12,9 @@ mod scope;
 mod session;
 
 use super::{
-    Failure, Page, Workspace, changes::ChangesView, conflicts::OpenOperations, diff::DiffView,
-    dismissible_notice, history::graph::Graph, message, notice_summary,
-    organization::OpenOrganization, panel_feedback, workspace::Entry,
+    Failure, Page, RepositoryDestination, Workspace, changes::ChangesView,
+    conflicts::OpenOperations, diff::DiffView, dismissible_notice, history::graph::Graph, message,
+    notice_summary, organization::OpenOrganization, panel_feedback, workspace::Entry,
 };
 use crate::git::{
     changes::{ChangeList, Changes, Side},
@@ -162,6 +162,7 @@ pub(super) struct FolderView {
     collapsed: HashSet<(usize, PathBuf)>,
     tree_rows: Vec<TreeRow>,
     change_total: usize,
+    preparing_discard: bool,
     file: Option<(usize, PathBuf, Side)>,
     commit_owner: Option<usize>,
     tree_scroll: UniformListScrollHandle,
@@ -264,7 +265,7 @@ impl Workspace {
         {
             return;
         }
-        self.remember_folder(RecentFolder::Workspace(root.clone().into_os_string()));
+        self.remember_folder(RecentFolder::Workspace(root.clone().into_os_string()), cx);
         if let Some(folder) = &self.folder
             && folder.read(cx).root() == root
         {
@@ -300,7 +301,7 @@ impl Workspace {
                 cx,
             )
         });
-        let layout = self.settings.session.layout;
+        let layout = self.settings.read(cx).session.layout;
         folder.update(cx, |view, _| {
             view.panes = layout::PaneSizes::from_session(layout);
             view.graph_at_bottom = layout.graph_at_bottom;
@@ -330,14 +331,15 @@ impl Workspace {
         &mut self,
         tree: Worktree,
         entry: Entry,
+        destination: RepositoryDestination,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let recent = RecentFolder::Repository(tree.root_path.clone().into_os_string());
-        let reusable = self
-            .folder
-            .as_ref()
-            .filter(|folder| self.workspace_open || folder.read(cx).root() == tree.root_path);
+        let reusable = self.folder.as_ref().filter(|folder| {
+            (self.workspace_open && destination == RepositoryDestination::Add)
+                || folder.read(cx).root() == tree.root_path
+        });
         let view = if let Some(folder) = reusable {
             folder.clone()
         } else {
@@ -346,7 +348,7 @@ impl Workspace {
             }
             self.install_view(tree.root_path.clone(), false, w, cx)
         };
-        self.remember_folder(recent);
+        self.remember_folder(recent, cx);
         view.update(cx, |v, cx| {
             let root = tree.root_path.clone();
             if !v.pinned.contains(&root) {
@@ -491,6 +493,7 @@ impl FolderView {
             tree_rows: vec![],
             collapsed: HashSet::new(),
             change_total: 0,
+            preparing_discard: false,
             file: None,
             commit_owner: None,
             tree_scroll: UniformListScrollHandle::new(),

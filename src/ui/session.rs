@@ -1,5 +1,5 @@
 use super::{Failure, Workspace, message, notice_summary};
-use crate::storage::{AppSettings, SessionSettings};
+use crate::storage::{AppSettings, SessionLayout, SessionProject};
 use gpui_kit::component::{Sizable, status_bar::StatusBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -10,40 +10,25 @@ impl Workspace {
         if self.workspace_open {
             return;
         }
-        let Some(active) = &self.settings.session.active_project else {
+        let session = &self.settings.read(cx).session;
+        let Some(active) = &session.active_project else {
             return;
         };
-        let Some(project) = self
-            .settings
-            .session
-            .projects
-            .iter()
-            .find(|p| &p.path == active)
-            .cloned()
-        else {
+        let Some(project) = session.projects.iter().find(|p| &p.path == active).cloned() else {
             return;
         };
         self.restore_project(project, w, cx);
     }
 
-    pub(super) fn session_snapshot(&self, cx: &App) -> SessionSettings {
-        let mut session = self.settings.session.clone();
-        if let Some(folder) = &self.folder {
+    fn session_snapshot(&self, cx: &App) -> Option<(SessionProject, SessionLayout, bool)> {
+        self.folder.as_ref().map(|folder| {
             let (project, layout) = folder.read(cx).session_snapshot();
-            let key = project.path.clone();
-            if let Some(saved) = session.projects.iter_mut().find(|p| p.path == key) {
-                *saved = project;
-            } else {
-                session.projects.insert(0, project);
-            }
-            session.active_project = self.workspace_open.then_some(key);
-            session.layout = layout;
-        }
-        session
+            (project, layout, self.workspace_open)
+        })
     }
 
     pub(super) fn queue_session_save(&mut self, cx: &mut Context<Self>) {
-        if self.session_save.is_some() || self.session_snapshot(cx) == self.settings.session {
+        if self.session_save.is_some() || self.session_snapshot(cx) == self.saved_session {
             return;
         }
         self.session_save = Some(cx.spawn(async move |view, cx| {
@@ -58,17 +43,49 @@ impl Workspace {
     }
 
     pub(super) fn save_session(&mut self, cx: &mut Context<Self>) {
-        let session = self.session_snapshot(cx);
-        if session == self.settings.session {
+        let Some(snapshot) = self.session_snapshot(cx) else {
+            return;
+        };
+        if self.saved_session.as_ref() == Some(&snapshot) {
             return;
         }
-        let next = AppSettings {
-            session,
-            ..self.settings.clone()
+        let (project, layout, open) = &snapshot;
+        let settings = self.settings.read(cx);
+        let mut next = settings.clone();
+        let session = &mut next.session;
+        if let Some(saved) = session.projects.iter_mut().find(|p| p.path == project.path) {
+            *saved = project.clone();
+        } else {
+            session.projects.insert(0, project.clone());
+        }
+        let opening = *open
+            && self
+                .saved_session
+                .as_ref()
+                .is_none_or(|(previous, _, was_open)| !was_open || previous.path != project.path);
+        if opening {
+            session.active_project = Some(project.path.clone());
+        } else if !open && session.active_project.as_ref() == Some(&project.path) {
+            session.active_project = None;
+        }
+        if opening
+            || self
+                .saved_session
+                .as_ref()
+                .is_none_or(|(_, saved, _)| saved != layout)
+        {
+            session.layout = *layout;
+        }
+        let result = if next == *settings {
+            Ok(())
+        } else {
+            AppSettings::path().and_then(|path| next.save(&path))
         };
-        match AppSettings::path().and_then(|path| next.save(&path)) {
+        match result {
             Ok(()) => {
-                self.settings = next;
+                self.settings
+                    .update(cx, |settings, _| settings.session = next.session);
+                self.saved_session = Some(snapshot);
                 if matches!(
                     self.failure,
                     Some(Failure::Settings("session_save_failed", _))
@@ -94,6 +111,7 @@ impl Workspace {
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(project) = this
                                 .settings
+                                .read(cx)
                                 .session
                                 .projects
                                 .iter()

@@ -876,7 +876,7 @@ impl RenderOnce for Dialog {
                                                         .small()
                                                         .ghost()
                                                         .icon(IconName::Close)
-                                                        .accessibility_label("Close")
+                                                        .accessibility_label(t!("Dialog.close").into_owned())
                                                 })
                                         }))
                                         .when(closing, |surface| {

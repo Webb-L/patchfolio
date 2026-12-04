@@ -254,6 +254,27 @@ back:
 language:
   en: Language
   zh-CN: 界面语言
+project_window_setting:
+  en: Open projects in
+  zh-CN: 打开项目的位置
+project_window_ask:
+  en: Ask every time
+  zh-CN: 每次询问
+project_window_current:
+  en: Current window
+  zh-CN: 当前窗口
+project_window_new:
+  en: New window
+  zh-CN: 新窗口
+project_window_title:
+  en: Where do you want to open this project?
+  zh-CN: 在哪里打开这个项目？
+project_window_remember:
+  en: Remember my choice
+  zh-CN: 记住我的选择
+project_window_failed:
+  en: Could not open a new project window
+  zh-CN: 无法打开新的项目窗口
 appearance:
   en: Appearance
   zh-CN: 外观
@@ -767,6 +788,21 @@ changes_stage_selection:
 changes_unstage_selection:
   en: "Unstage selected files"
   zh-CN: "取消暂存所选文件"
+changes_discard:
+  en: Discard changes…
+  zh-CN: 撤回修改…
+changes_discard_selection:
+  en: Discard selected changes…
+  zh-CN: 批量撤回修改…
+changes_discard_preparing:
+  en: Checking selected files…
+  zh-CN: 正在检查所选文件…
+changes_discard_effect:
+  en: The files listed below will be restored to their staged versions. Their unstaged edits will be lost.
+  zh-CN: 下列文件将恢复到暂存区版本，未暂存的修改将丢失。
+changes_discarded:
+  en: Unstaged changes discarded
+  zh-CN: 已撤回未暂存的修改
 changes_file:
   en: "Whole file"
   zh-CN: "整个文件"
@@ -830,6 +866,114 @@ changes_message:
 changes_message_required:
   en: "Enter a commit message."
   zh-CN: "请输入提交消息。"
+changes_template:
+  en: Commit template
+  zh-CN: 提交模板
+changes_template_unset:
+  en: No commit template configured
+  zh-CN: 未配置提交模板
+changes_template_choose:
+  en: Choose template file…
+  zh-CN: 选择模板文件…
+changes_template_reload:
+  en: Reload Git template
+  zh-CN: 重新读取 Git 模板
+changes_template_clear:
+  en: Clear local Git template setting
+  zh-CN: 清除本地 Git 模板配置
+changes_template_saved:
+  en: Commit template setting saved
+  zh-CN: 已保存提交模板配置
+changes_template_cleared:
+  en: Local commit template setting cleared
+  zh-CN: 已清除本地提交模板配置
+changes_template_error:
+  en: Could not load or configure the commit template
+  zh-CN: 无法读取或配置提交模板
+changes_template_git:
+  en: Git template settings
+  zh-CN: Git 模板设置
+changes_template_fill_git:
+  en: Fill form from Git template
+  zh-CN: 从 Git 模板预填表单
+changes_template_type:
+  en: Type
+  zh-CN: 类型
+changes_template_type_none:
+  en: No type
+  zh-CN: 无类型
+changes_template_type_feat:
+  en: New features
+  zh-CN: 新增功能
+changes_template_type_fix:
+  en: Bug fixes
+  zh-CN: 修复缺陷
+changes_template_type_build:
+  en: Build system or environment changes
+  zh-CN: 构建系统或环境变更
+changes_template_type_ci:
+  en: Continuous integration configuration
+  zh-CN: 持续集成配置
+changes_template_type_test:
+  en: Add or fix tests
+  zh-CN: 新增或修正测试
+changes_template_type_docs:
+  en: Documentation changes
+  zh-CN: 文档修改
+changes_template_type_refactor:
+  en: Refactoring with consistent API behavior
+  zh-CN: 重构代码（保持 API 行为）
+changes_template_type_perf:
+  en: Performance improvements
+  zh-CN: 性能优化
+changes_template_type_style:
+  en: Code formatting
+  zh-CN: 代码格式调整
+changes_template_type_chore:
+  en: Other maintenance
+  zh-CN: 其他维护事项
+changes_template_type_revert:
+  en: Revert a previous commit
+  zh-CN: 撤销已有提交
+changes_template_scope:
+  en: Scope (optional)
+  zh-CN: 范围（可选）
+changes_template_scope_hint:
+  en: e.g. ui
+  zh-CN: 例如 ui
+changes_template_breaking:
+  en: Breaking change (!)
+  zh-CN: 破坏性变更（!）
+changes_template_description:
+  en: Description
+  zh-CN: 简短描述
+changes_template_body:
+  en: Body (optional, aim for 72 characters per line)
+  zh-CN: 正文（可选，建议每行不超过 72 字符）
+changes_template_footer:
+  en: Footer (optional)
+  zh-CN: 页脚（可选）
+changes_template_footer_hint:
+  en: "Closes #123\nBREAKING CHANGE: Describe the breaking change"
+  zh-CN: "Closes #123\nBREAKING CHANGE: 说明破坏性变更"
+changes_template_subject_count:
+  en: "%{count} / %{max} in subject · 50 recommended"
+  zh-CN: "标题 %{count} / %{max} 字符 · 建议 50 字符内"
+changes_template_subject_limit:
+  en: Shorten the subject to 72 characters or fewer.
+  zh-CN: 请将标题缩短到 72 字符以内。
+changes_template_scope_invalid:
+  en: Enter the scope without parentheses.
+  zh-CN: 请输入括号内的范围名称。
+changes_template_type_required:
+  en: Select a commit type.
+  zh-CN: 请选择提交类型。
+changes_template_apply:
+  en: Fill commit message
+  zh-CN: 填入提交消息
+changes_template_draft_changed:
+  en: The commit draft changed. Reopen the template to use the latest draft.
+  zh-CN: 提交草稿已变化，请重新打开模板。
 changes_commit:
   en: "Commit staged changes"
   zh-CN: "提交已暂存的变更"

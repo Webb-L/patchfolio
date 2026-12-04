@@ -1,4 +1,6 @@
 //! Selections bind the rendered Git patch to its original index, HEAD and worktree.
+pub(crate) mod commit_template;
+
 use super::{
     GitError, Mode,
     diff::{FileChange, FileDiff, FileStatus, Hunk, parse_hunks},
@@ -11,6 +13,7 @@ use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
     io::{self, Write},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -57,6 +60,12 @@ impl Change {
                 self.file.status,
                 FileStatus::Added | FileStatus::Modified | FileStatus::Deleted
             )
+    }
+
+    pub(crate) fn discardable(&self) -> bool {
+        self.regular
+            && !self.untracked
+            && matches!(self.file.status, FileStatus::Modified | FileStatus::Deleted)
     }
 
     pub(crate) fn review(
@@ -307,7 +316,7 @@ impl ChangeList {
                         WriteScope::Worktree,
                         queue,
                         |tree| Ok(snapshot(tree, side, first, cancel)?.map(Cow::Owned)),
-                        |tree| apply_patch(tree, side == Side::Staged, &basis.patch),
+                        |tree| apply_patch(tree, side == Side::Staged, true, &basis.patch),
                     )
                 })()
             };
@@ -329,8 +338,79 @@ impl ChangeList {
             WriteScope::Worktree,
             queue,
             |tree| Ok(batch_snapshot(tree, side, files, cancel)?.map(Cow::Owned)),
-            |tree| apply_patch(tree, side == Side::Staged, &basis.patch),
+            |tree| apply_patch(tree, side == Side::Staged, true, &basis.patch),
         )
+    }
+
+    pub(crate) fn prepare_discard(
+        &self,
+        selected: &BTreeSet<PathBuf>,
+        cancel: &AtomicBool,
+    ) -> Result<Discard, WriteError> {
+        let mut batches = Vec::new();
+        let mut files = Vec::new();
+        let mut bytes = 0;
+        for file in self
+            .files(Side::Unstaged)
+            .iter()
+            .filter(|file| file.discardable() && selected.contains(&file.file.path))
+        {
+            // Leave space for Windows quoting and the rest of the Git command line.
+            let size = file.file.path.as_os_str().len() + 3;
+            if bytes + size > 8192 && !files.is_empty() {
+                batches.push(std::mem::take(&mut files));
+                bytes = 0;
+            }
+            bytes += size;
+            files.push(file);
+        }
+        if !files.is_empty() {
+            batches.push(files);
+        }
+        let batches = batches
+            .into_iter()
+            .map(|files| {
+                let basis = batch_snapshot(&self.tree, Side::Unstaged, &files, cancel)?
+                    .ok_or(WriteError::Stale)?;
+                Ok((files.into_iter().cloned().collect(), basis))
+            })
+            .collect::<Result<Vec<_>, WriteError>>()?;
+        if batches.is_empty() {
+            return Err(WriteError::Stale);
+        }
+        Ok(Discard {
+            tree: self.tree.clone(),
+            batches,
+        })
+    }
+}
+
+pub(crate) struct Discard {
+    tree: Worktree,
+    batches: Vec<(Vec<Change>, Basis)>,
+}
+
+impl Discard {
+    pub(crate) fn apply(self, queue: &RefreshQueue) -> Result<(), WriteError> {
+        let cancel = AtomicBool::new(false);
+        self.tree
+            .selection(())
+            .write_locked(WriteScope::Worktree, queue, |tree| {
+                for (files, expected) in &self.batches {
+                    let files: Vec<_> = files.iter().collect();
+                    if batch_snapshot(tree, Side::Unstaged, &files, &cancel)?.as_ref()
+                        != Some(expected)
+                    {
+                        return Err(WriteError::Stale);
+                    }
+                }
+                let patch: Vec<_> = self
+                    .batches
+                    .into_iter()
+                    .flat_map(|(_, basis)| basis.patch)
+                    .collect();
+                Ok(apply_patch(tree, true, false, &patch)?)
+            })
     }
 }
 
@@ -692,20 +772,22 @@ fn write_input(tree: &Worktree, args: &[&OsStr], input: &[u8]) -> Result<(), Git
     )
 }
 
-fn apply_patch(tree: &Worktree, reverse: bool, patch: &[u8]) -> Result<(), GitError> {
+fn apply_patch(tree: &Worktree, reverse: bool, cached: bool, patch: &[u8]) -> Result<(), GitError> {
     if patch.is_empty() {
-        return Err(invalid("change is unavailable for staging"));
+        return Err(invalid("change is unavailable"));
     }
     let mut args: Vec<_> = [
         "-c",
         "apply.ignoreWhitespace=no",
         "apply",
-        "--cached",
         "--whitespace=nowarn",
         "-p1",
     ]
     .map(OsStr::new)
     .into();
+    if cached {
+        args.push("--cached".as_ref());
+    }
     if reverse {
         args.push("--reverse".as_ref());
     }
@@ -741,6 +823,22 @@ impl Review {
     pub fn can_apply(&self) -> bool {
         !self.basis.patch.is_empty()
     }
+    pub(crate) fn can_discard(&self) -> bool {
+        self.side == Side::Unstaged && self.file.discardable() && self.can_apply()
+    }
+
+    pub(crate) fn discard(&self, queue: &RefreshQueue) -> Result<(), WriteError> {
+        if !self.can_discard() {
+            return Err(WriteError::Stale);
+        }
+        let cancel = AtomicBool::new(false);
+        self.tree.selection(Some(Cow::Borrowed(&self.basis))).write(
+            WriteScope::Worktree,
+            queue,
+            |tree| Ok(snapshot(tree, self.side, &self.file, &cancel)?.map(Cow::Owned)),
+            |tree| apply_patch(tree, true, false, &self.basis.patch),
+        )
+    }
     pub fn partial(&self) -> bool {
         self.file.regular
             && matches!(&self.diff, FileDiff::Text(h) if !h.is_empty())
@@ -763,10 +861,10 @@ impl Review {
                     return Err(invalid("change is unavailable for staging"));
                 }
                 if scope == Scope::File {
-                    apply_patch(tree, self.side == Side::Staged, &self.basis.patch)
+                    apply_patch(tree, self.side == Side::Staged, true, &self.basis.patch)
                 } else {
                     let patch = self.partial_patch(tree, scope, &cancel)?;
-                    apply_patch(tree, false, &patch)
+                    apply_patch(tree, false, true, &patch)
                 }
             },
         )
@@ -980,6 +1078,68 @@ mod tests {
     use super::*;
     use crate::git::support::GitFixture;
     use std::fs;
+
+    #[test]
+    fn discard_rechecks_review_and_batch_and_preserves_the_index() {
+        let fixture = GitFixture::new();
+        let repo = &fixture.repo;
+        fs::write(repo.join(".gitattributes"), b"*.txt text eol=crlf\n").unwrap();
+        for name in ["a [text].txt", "b binary", "c deleted", "outside"] {
+            fs::write(repo.join(name), b"base\n").unwrap();
+        }
+        fixture.git(repo, ["add", "--", "."]);
+        fixture.git(repo, ["commit", "-m", "discard base"]);
+        fs::write(repo.join("a [text].txt"), b"staged\r\n").unwrap();
+        fixture.git(repo, ["add", "--", "a [text].txt"]);
+        fs::write(repo.join("a [text].txt"), b"draft\r\n").unwrap();
+        fs::write(repo.join("b binary"), b"\0draft\xff").unwrap();
+        fs::remove_file(repo.join("c deleted")).unwrap();
+        fs::write(repo.join("outside"), b"keep outside\n").unwrap();
+        fs::write(repo.join("untracked"), b"keep new file\n").unwrap();
+
+        let tree = Worktree::discover(repo).unwrap();
+        let cancel = AtomicBool::default();
+        let (queue, _) = RefreshQueue::channel();
+        let changes = ChangeList::read(&tree, &cancel).unwrap();
+        let selected = ["a [text].txt", "b binary", "c deleted", "untracked"]
+            .map(PathBuf::from)
+            .into();
+        let position = changes
+            .files(Side::Unstaged)
+            .iter()
+            .position(|file| file.file().path == std::path::Path::new("a [text].txt"))
+            .unwrap();
+        let review = changes.review(Side::Unstaged, position, &cancel).unwrap();
+        let plan = changes.prepare_discard(&selected, &cancel).unwrap();
+        fs::write(repo.join("a [text].txt"), b"newer draft\r\n").unwrap();
+        assert!(matches!(review.discard(&queue), Err(WriteError::Stale)));
+        assert!(matches!(plan.apply(&queue), Err(WriteError::Stale)));
+        assert!(!repo.join("c deleted").exists());
+        assert_eq!(fs::read(repo.join("b binary")).unwrap(), b"\0draft\xff");
+
+        changes
+            .prepare_discard(&selected, &cancel)
+            .unwrap()
+            .apply(&queue)
+            .unwrap();
+        assert_eq!(fs::read(repo.join("a [text].txt")).unwrap(), b"staged\r\n");
+        assert_eq!(fixture.git(repo, ["show", ":a [text].txt"]), b"staged\n");
+        assert_eq!(fs::read(repo.join("b binary")).unwrap(), b"base\n");
+        assert_eq!(fs::read(repo.join("c deleted")).unwrap(), b"base\n");
+        assert_eq!(fs::read(repo.join("outside")).unwrap(), b"keep outside\n");
+        assert_eq!(
+            fs::read(repo.join("untracked")).unwrap(),
+            b"keep new file\n"
+        );
+
+        fs::write(repo.join("a [text].txt"), b"another draft\r\n").unwrap();
+        changes
+            .review(Side::Unstaged, position, &cancel)
+            .unwrap()
+            .discard(&queue)
+            .unwrap();
+        assert_eq!(fs::read(repo.join("a [text].txt")).unwrap(), b"staged\r\n");
+    }
 
     #[test]
     fn whole_file_batch_stages_and_unstages_only_the_selected_paths() {

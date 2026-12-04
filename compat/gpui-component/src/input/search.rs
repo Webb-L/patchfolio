@@ -356,7 +356,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                             .gap_1()
                             .child(
                                 Input::new(&self.search_input)
-                                    .focus_bordered(false)
+                                    .aria_label(t!("Input.Find text"))
                                     .suffix(
                                         Button::new("case-insensitive")
                                             .selected(!self.session.case_insensitive)
@@ -442,7 +442,7 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
                         .gap_2()
                         .child(
                             Input::new(&self.replace_input)
-                                .focus_bordered(false)
+                                .aria_label(t!("Input.Replacement text"))
                                 .small()
                                 .w(self.input_width)
                                 .shadow_none(),

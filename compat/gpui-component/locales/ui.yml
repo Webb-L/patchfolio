@@ -372,6 +372,9 @@ ColorPicker:
     zh-TW: 透明度
     it: Alfa
 Dialog:
+  close:
+    en: Close
+    zh-CN: 关闭
   ok:
     en: OK
     ja: "OK"
@@ -420,6 +423,12 @@ List:
     zh-TW: 搜尋...
     it: Ricerca...
 Input:
+  Find text:
+    en: Find text
+    zh-CN: 查找文本
+  Replacement text:
+    en: Replacement text
+    zh-CN: 替换文本
   Decrement:
     en: Decrement
     ja: "減らす"

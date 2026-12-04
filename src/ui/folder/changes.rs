@@ -1,6 +1,8 @@
 use super::*;
-use crate::ui::context_menu::{self, attach, copy_item, target_item};
-use crate::ui::diff::file_status;
+use crate::git::repository::WriteError;
+use crate::ui::changes::AdjacentChange;
+use crate::ui::context_menu::{self, attach, confirm_target, copy_item, target_item};
+use crate::ui::diff::{file_path, file_status};
 use gpui_kit::base::{Button as BaseButton, Toolbar};
 use gpui_kit::component::{
     Disableable, Selectable,
@@ -348,7 +350,8 @@ impl FolderView {
     }
 
     fn selection_busy(&self, cx: &Context<Self>) -> bool {
-        self.members.iter().any(|member| member.writing)
+        self.preparing_discard
+            || self.members.iter().any(|member| member.writing)
             || self
                 .selected_members()
                 .any(|(_, member)| member.selection_busy(cx))
@@ -377,7 +380,61 @@ impl FolderView {
             });
         })
         .detach();
+        cx.subscribe_in(&detail, w, move |this, _, event: &AdjacentChange, w, cx| {
+            this.show_adjacent_file(i, event.previous, w, cx);
+        })
+        .detach();
         detail
+    }
+
+    fn show_adjacent_file(
+        &mut self,
+        owner: usize,
+        previous: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((current, path, _)) = &self.file else {
+            return;
+        };
+        if *current != owner || self.dashboard || self.entry != Entry::Changes {
+            return;
+        }
+        let Some(index) = self.tree_rows.iter().position(|row| {
+            row.owner == owner && row.path == *path && matches!(row.kind, Kind::File(_))
+        }) else {
+            return;
+        };
+        let is_file = |row: &TreeRow| matches!(row.kind, Kind::File(_)) && row.count.files > 0;
+        let next = if previous {
+            self.tree_rows[..index].iter().rposition(is_file)
+        } else {
+            self.tree_rows[index + 1..]
+                .iter()
+                .position(is_file)
+                .map(|i| index + 1 + i)
+        };
+        let Some(index) = next else { return };
+        let row = &self.tree_rows[index];
+        let (owner, path) = (row.owner, row.path.clone());
+        let side = if row.count.pending > 0 {
+            Side::Unstaged
+        } else {
+            Side::Staged
+        };
+        self.show_file(owner, &path, side, w, cx);
+        if self
+            .file
+            .as_ref()
+            .is_some_and(|(i, p, _)| *i == owner && *p == path)
+        {
+            self.tree_cursor = index;
+            self.tree_scroll
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+            if let Some(view) = &self.members[owner].detail {
+                view.update(cx, |view, cx| view.enter_from_scroll(previous, w, cx));
+            }
+        }
     }
 
     pub(super) fn show_commit_summary(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -456,6 +513,30 @@ impl FolderView {
     }
 
     fn apply_file_jobs(&mut self, side: Side, jobs: Vec<FileJob>, cx: &mut Context<Self>) {
+        let jobs = jobs
+            .into_iter()
+            .map(|(owner, name, changes, paths)| (owner, name, (changes, paths)))
+            .collect();
+        self.run_file_jobs(
+            jobs,
+            move |(changes, selected), stop, queue| {
+                let targets: Vec<_> = selected_positions(&changes, &selected, side).collect();
+                changes.apply_files(side, &targets, stop, queue)
+            },
+            None,
+            cx,
+        );
+    }
+
+    fn run_file_jobs<T: Send + 'static>(
+        &mut self,
+        jobs: Vec<(usize, String, T)>,
+        apply: impl Fn(T, &AtomicBool, &RefreshQueue) -> Result<(), (usize, WriteError)>
+        + Send
+        + 'static,
+        success: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         if jobs.is_empty() {
             return;
         }
@@ -472,14 +553,7 @@ impl FolderView {
         let stop = self.stop.clone();
         let job = cx.background_executor().spawn(async move {
             jobs.into_iter()
-                .map(|(owner, name, changes, selected)| {
-                    let targets: Vec<_> = selected_positions(&changes, &selected, side).collect();
-                    (
-                        owner,
-                        name,
-                        changes.apply_files(side, &targets, &stop, &queue),
-                    )
-                })
+                .map(|(owner, name, target)| (owner, name, apply(target, &stop, &queue)))
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |view, cx| {
@@ -521,8 +595,97 @@ impl FolderView {
                         );
                     }
                     this.notice = Some(errors.join("\n"));
+                } else if let Some(success) = success {
+                    this.notice = Some(message(success).to_string());
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn prepare_discard(&mut self, jobs: Vec<FileJob>, w: &mut Window, cx: &mut Context<Self>) {
+        if jobs.is_empty() || self.selection_busy(cx) {
+            return;
+        }
+        let scope = self.scope;
+        let mut description = message("changes_discard_effect").to_string();
+        for (owner, _, changes, paths) in &jobs {
+            description.push_str(&format!(
+                "\n\n{}",
+                self.members[*owner].tree.root_path.display()
+            ));
+            for file in changes
+                .files(Side::Unstaged)
+                .iter()
+                .filter(|file| file.discardable() && paths.contains(&file.file().path))
+            {
+                description.push_str(&format!("\n{}", file_path(file.file())));
+            }
+        }
+        self.preparing_discard = true;
+        self.notice = None;
+        let stop = self.stop.clone();
+        let task = cx.background_executor().spawn(async move {
+            jobs.into_iter()
+                .map(|(owner, name, changes, paths)| {
+                    changes
+                        .prepare_discard(&paths, &stop)
+                        .map(|plan| (owner, name, plan))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        });
+        cx.spawn_in(w, async move |view, cx| {
+            let result = task.await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.preparing_discard = false;
+                cx.notify();
+                if this.scope != scope || this.dashboard || this.entry != Entry::Changes {
+                    return;
+                }
+                match result {
+                    Ok(jobs) => {
+                        let view = cx.entity().downgrade();
+                        confirm_target(
+                            w,
+                            cx,
+                            message("changes_discard"),
+                            description.into(),
+                            move |_, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    if jobs.iter().any(|(owner, ..)| {
+                                        let member = &this.members[*owner];
+                                        !member.present
+                                            || member.writing
+                                            || member.selection_busy(cx)
+                                    }) {
+                                        this.notice = Some(message("changes_stale").to_string());
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.run_file_jobs(
+                                        jobs,
+                                        |plan, stop, queue| {
+                                            if stop.load(Ordering::Acquire) {
+                                                return Err((
+                                                    0,
+                                                    crate::git::GitError::Cancelled.into(),
+                                                ));
+                                            }
+                                            plan.apply(queue).map_err(|error| (0, error))
+                                        },
+                                        Some("changes_discarded"),
+                                        cx,
+                                    );
+                                });
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        this.notice = Some(format!("{} · {error}", message("changes_write_error")))
+                    }
+                }
             });
         })
         .detach();
@@ -656,7 +819,39 @@ impl FolderView {
                 },
             ));
         }
-        menu
+        let discardable = snapshot
+            .files(Side::Unstaged)
+            .iter()
+            .any(|file| file.file().path == row.path && file.discardable());
+        let path = row.path.clone();
+        let snapshot = snapshot.clone();
+        let owner = row.owner;
+        menu.item(target_item(
+            message("changes_discard"),
+            discardable && !member.selection_busy(cx) && !member.writing && !this.preparing_discard,
+            view,
+            move |this, w, cx| {
+                let member = &this.members[owner];
+                if this.selection_busy(cx)
+                    || member.writing
+                    || member.selection_busy(cx)
+                    || member
+                        .changes
+                        .as_ref()
+                        .is_none_or(|current| !Arc::ptr_eq(current, &snapshot))
+                {
+                    return false;
+                }
+                let job = (
+                    owner,
+                    member.name.clone(),
+                    snapshot.clone(),
+                    [path.clone()].into(),
+                );
+                this.prepare_discard(vec![job], w, cx);
+                true
+            },
+        ))
     }
 
     fn change_rows(&self, range: Range<usize>, w: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -1000,7 +1195,40 @@ impl FolderView {
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_selection(side, cx))),
             );
         }
-        bar
+        let has_discard = |member: &Member, changes: &ChangeList| {
+            changes
+                .files(Side::Unstaged)
+                .iter()
+                .any(|file| file.discardable() && member.selected_files.contains(&file.file().path))
+        };
+        let available = self
+            .selection_targets(Side::Unstaged)
+            .any(|(_, member, changes)| has_discard(member, changes));
+        bar.child(
+            Button::new("changes-discard-selection")
+                .small()
+                .label(message(if self.preparing_discard {
+                    "changes_discard_preparing"
+                } else {
+                    "changes_discard_selection"
+                }))
+                .disabled(busy || !available)
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    let jobs = this
+                        .selection_targets(Side::Unstaged)
+                        .filter(|(_, member, changes)| has_discard(member, changes))
+                        .map(|(owner, member, changes)| {
+                            (
+                                owner,
+                                member.name.clone(),
+                                changes.clone(),
+                                member.selected_files.clone(),
+                            )
+                        })
+                        .collect();
+                    this.prepare_discard(jobs, w, cx);
+                })),
+        )
     }
 
     pub(super) fn changes_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {

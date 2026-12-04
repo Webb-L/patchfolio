@@ -298,16 +298,30 @@ pub(crate) fn focus_style<T: Styled + ParentElement>(
 }
 
 /// Paint only the outside band, preserving translucent control backgrounds.
-pub(crate) fn focus_ring<T: Styled + ParentElement>(
-    mut element: T,
+pub(crate) fn focus_ring<T: Styled + ParentElement>(element: T, window: &Window, color: Hsla) -> T {
+    paint_focus_ring(element, window, color, FOCUS_RING_WIDTH, FOCUS_RING_WIDTH)
+}
+
+/// Keep the input outline inside its frame so scroll panes cannot clip it.
+pub(crate) fn input_focus_ring<T: Styled + ParentElement>(
+    element: T,
     window: &Window,
     color: Hsla,
 ) -> T {
+    paint_focus_ring(element, window, color, px(2.), Pixels::ZERO)
+}
+
+fn paint_focus_ring<T: Styled + ParentElement>(
+    mut element: T,
+    window: &Window,
+    color: Hsla,
+    width: Pixels,
+    outset: Pixels,
+) -> T {
     let rem_size = window.rem_size();
     let border_widths = border_widths(element.style(), rem_size);
-    let radius = corner_radii(element.style(), rem_size).map(|value| *value + FOCUS_RING_WIDTH);
+    let radius = corner_radii(element.style(), rem_size).map(|value| *value + outset);
     let ring_style = corner_radii_refinement(radius);
-    let inset = FOCUS_RING_WIDTH;
 
     element.child(
         div()
@@ -316,11 +330,11 @@ pub(crate) fn focus_ring<T: Styled + ParentElement>(
             })
             .flex_none()
             .absolute()
-            .top(-(inset + border_widths.top))
-            .left(-(inset + border_widths.left))
-            .right(-(inset + border_widths.right))
-            .bottom(-(inset + border_widths.bottom))
-            .border(FOCUS_RING_WIDTH)
+            .top(-(outset + border_widths.top))
+            .left(-(outset + border_widths.left))
+            .right(-(outset + border_widths.right))
+            .bottom(-(outset + border_widths.bottom))
+            .border(width)
             .border_color(color)
             .refine_style(&ring_style),
     )

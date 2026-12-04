@@ -6,8 +6,8 @@ use patchfolio::git::{
     repository::Worktree,
 };
 use patchfolio::storage::{
-    AppSettings, Appearance, Language, SessionEntry, SessionFilter, SessionLayout, SessionProject,
-    SessionSettings,
+    AppSettings, Appearance, Language, ProjectWindow, SessionEntry, SessionFilter, SessionLayout,
+    SessionProject, SessionSettings,
 };
 use std::{
     fs,
@@ -32,9 +32,11 @@ fn restores_workspace_preferences_and_filters_without_dropping_missing_paths() {
     let old = AppSettings::load(&settings_path).unwrap();
     assert_eq!(old.language_preference, Language::Chinese);
     assert_eq!(old.appearance, Appearance::Dark);
+    assert_eq!(old.project_window, ProjectWindow::Ask);
     assert_eq!(old.session, SessionSettings::default());
 
     let settings = AppSettings {
+        project_window: ProjectWindow::New,
         session: SessionSettings {
             projects: vec![
                 SessionProject {

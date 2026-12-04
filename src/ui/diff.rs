@@ -1857,6 +1857,23 @@ pub(super) fn line_cell(
     highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
     cx: &App,
 ) -> Div {
+    line_cell_with_code(line, numbers, cx, |line| {
+        let (text, offset) = paint_line(line, pan);
+        div()
+            .relative()
+            .left(-offset)
+            .whitespace_nowrap()
+            .child(StyledText::new(text).with_highlights(highlights))
+            .into_any_element()
+    })
+}
+
+pub(super) fn line_cell_with_code(
+    line: Option<&DiffLine>,
+    numbers: [bool; 2],
+    cx: &App,
+    code: impl FnOnce(&DiffLine) -> AnyElement,
+) -> Div {
     let mut cell = div()
         .flex()
         .items_center()
@@ -1867,7 +1884,6 @@ pub(super) fn line_cell(
     let Some(line) = line else {
         return cell.bg(cx.theme().muted);
     };
-    let (text, offset) = paint_line(line, pan);
     let (symbol, kind) = line_kind(line);
     let dark = cx.theme().is_dark();
     let (bg, fg) = match kind {
@@ -1894,15 +1910,7 @@ pub(super) fn line_cell(
         }
     }
     cell.child(div().w(px(18.)).text_center().flex_none().child(symbol))
-        .child(
-            div().flex_1().min_w_0().overflow_hidden().child(
-                div()
-                    .relative()
-                    .left(-offset)
-                    .whitespace_nowrap()
-                    .child(StyledText::new(text).with_highlights(highlights)),
-            ),
-        )
+        .child(div().flex_1().min_w_0().overflow_hidden().child(code(line)))
 }
 
 impl DiffView {

@@ -48,29 +48,15 @@ pub(super) struct CredentialsDialogOptions {
     pub on_authenticated: Option<AuthCallback>,
 }
 
-struct WorkspaceCredentialSync(WeakEntity<Workspace>);
-
-impl Global for WorkspaceCredentialSync {}
-
-pub(super) fn register_workspace_sync(workspace: WeakEntity<Workspace>, cx: &mut App) {
-    cx.set_global(WorkspaceCredentialSync(workspace));
-}
-
 fn notify_workspace_ssh_changed(path: Option<PathBuf>, w: &mut Window, cx: &mut App) {
     credentials::set_ssh_identity(path.clone());
-    if let Some(sync) = cx.try_global::<WorkspaceCredentialSync>() {
-        let workspace = sync.0.clone();
-        let _ = workspace.update(cx, |this, cx| {
-            this.update_ssh_identity(path, w, cx);
-        });
-    }
-}
-
-fn notify_workspace_credentials_changed(cx: &mut App) {
-    if let Some(sync) = cx.try_global::<WorkspaceCredentialSync>() {
-        let workspace = sync.0.clone();
-        let _ = workspace.update(cx, |_, cx| {
-            cx.notify();
+    if let Ok(workspace) = base::Root::read(w, cx)
+        .view()
+        .clone()
+        .downcast::<Workspace>()
+    {
+        workspace.update(cx, |this, cx| {
+            this.update_ssh_identity(path, cx);
         });
     }
 }
@@ -519,7 +505,7 @@ impl CredentialsDialog {
                     Ok(summary) => {
                         this.secret
                             .update(cx, |input, cx| input.set_value("", w, cx));
-                        notify_workspace_credentials_changed(cx);
+                        cx.refresh_windows();
                         if this.auto_retry_on_sign_in
                             && let Some(callback) = this.on_authenticated.clone()
                         {
@@ -582,7 +568,7 @@ impl CredentialsDialog {
             let _ = view.update_in(cx, |this, _, cx| {
                 this.saving = false;
                 this.accounts = credentials::list_session_accounts();
-                notify_workspace_credentials_changed(cx);
+                cx.refresh_windows();
                 this.feedback = Some(match result {
                     Ok(()) => Feedback {
                         tone: StatusTone::Success,
