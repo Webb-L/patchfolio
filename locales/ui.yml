@@ -236,6 +236,12 @@ dashboard_batch_stale:
 settings:
   en: Settings
   zh-CN: 设置
+settings_general:
+  en: General
+  zh-CN: 常规
+settings_color_mode:
+  en: Color mode
+  zh-CN: 明暗模式
 about_patchfolio:
   en: About Patchfolio
   zh-CN: 关于 Patchfolio

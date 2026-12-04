@@ -17,8 +17,24 @@ pub(super) const OPTIONS: [(&str, ThemePalette); 8] = [
     ("theme_ink", ThemePalette::Ink),
 ];
 
-pub(super) fn swatch(palette: ThemePalette, dark: bool) -> Hsla {
-    rgb(Palette::for_theme(palette).primary[usize::from(dark)]).into()
+pub(super) struct PalettePreview {
+    pub canvas: Hsla,
+    pub sidebar: Hsla,
+    pub foreground: Hsla,
+    pub accent: Hsla,
+    pub selection: Hsla,
+}
+
+pub(super) fn palette_preview(palette: ThemePalette, dark: bool) -> PalettePreview {
+    let palette = Palette::for_theme(palette);
+    let index = usize::from(dark);
+    PalettePreview {
+        canvas: rgb(palette.background[index]).into(),
+        sidebar: rgb(palette.sidebar[index]).into(),
+        foreground: rgb(palette.foreground[index]).into(),
+        accent: rgb(palette.primary[index]).into(),
+        selection: rgb(palette.selected[index]).into(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

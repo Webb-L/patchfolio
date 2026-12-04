@@ -11,6 +11,7 @@ mod project_window;
 mod release_notifications;
 mod repository_actions;
 mod session;
+mod settings;
 mod theme;
 mod workspace;
 
@@ -20,12 +21,10 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
         empty::Empty as EmptyState,
-        group_box::GroupBox,
         h_flex,
         input::{Editor, EditorState},
         label::Label,
         menu::{DropdownMenu, PopupMenuItem},
-        radio::{Radio, RadioGroup},
         scroll::ScrollableElement,
         spinner::Spinner,
         status_bar::StatusBar,
@@ -1161,151 +1160,6 @@ impl Workspace {
         )
     }
 
-    fn settings_view(&self, short_window: bool, cx: &Context<Self>) -> impl IntoElement {
-        let language_options = [
-            ("system", Language::System),
-            ("chinese", Language::Chinese),
-            ("english", Language::English),
-        ];
-        let appearance_options = [
-            ("system", Appearance::System),
-            ("light", Appearance::Light),
-            ("dark", Appearance::Dark),
-        ];
-        div()
-            .id("settings-page")
-            .flex_1()
-            .min_h_0()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .when(short_window, |page| page.gap_2().py_2())
-            .child(heading("settings-title", "settings"))
-            .child(self.setting_menu(
-                "language",
-                language_options,
-                cx,
-                |settings| settings.language_preference,
-                |settings, language| settings.language_preference = language,
-                |radio, label, _| radio.label(label),
-            ))
-            .child(self.setting_menu(
-                "project_window_setting",
-                project_window::PROJECT_WINDOW_OPTIONS,
-                cx,
-                |settings| settings.project_window,
-                |settings, window| settings.project_window = window,
-                |radio, label, _| radio.label(label),
-            ))
-            .child(self.setting_menu(
-                "appearance",
-                appearance_options,
-                cx,
-                |settings| settings.appearance,
-                |settings, appearance| settings.appearance = appearance,
-                |radio, label, _| radio.label(label),
-            ))
-            .child(self.setting_menu(
-                "theme_palette",
-                theme::OPTIONS,
-                cx,
-                |settings| settings.theme_palette,
-                |settings, palette| settings.theme_palette = palette,
-                |radio, label, palette| {
-                    radio.accessibility_label(label.clone()).child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(Label::new(label))
-                            .child(
-                                div()
-                                    .size(px(12.))
-                                    .rounded_sm()
-                                    .bg(theme::swatch(palette, cx.theme().mode.is_dark())),
-                            ),
-                    )
-                },
-            ))
-            .child(self.credentials_setting_group(cx))
-            .child(
-                h_flex().child(
-                    Button::new("open-about")
-                        .outline()
-                        .icon(IconName::Info)
-                        .label(message("about_patchfolio"))
-                        .track_focus(&self.about_focus)
-                        .on_click(cx.listener(|this, _, w, cx| this.show(Page::About, w, cx))),
-                ),
-            )
-            .overflow_y_scrollbar()
-    }
-
-    fn credentials_setting_group(&self, cx: &Context<Self>) -> impl IntoElement {
-        let count = crate::git::credentials::session_account_count();
-        let https_summary: SharedString = if count > 0 {
-            t!("credentials_settings_summary_accounts", count = count)
-                .into_owned()
-                .into()
-        } else {
-            message("credentials_settings_summary_none")
-        };
-        let ssh_summary: SharedString = match crate::git::credentials::active_ssh_identity() {
-            Some(path) => t!(
-                "credentials_ssh_selected",
-                path = dunce::simplified(&path).display()
-            )
-            .into_owned()
-            .into(),
-            None => message("credentials_ssh_system_default"),
-        };
-        let label = message("credentials_dialog_title");
-        div()
-            .id("settings-credentials")
-            .role(Role::Group)
-            .aria_label(label.clone())
-            .child(
-                GroupBox::new()
-                    .gap_2()
-                    .title(Label::new(label).font_weight(FontWeight::MEDIUM))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .child(
-                                        Label::new(https_summary)
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                    .child(
-                                        Label::new(ssh_summary)
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .whitespace_normal(),
-                                    ),
-                            )
-                            .child(
-                                h_flex().child(
-                                    Button::new("settings-manage-credentials")
-                                        .outline()
-                                        .small()
-                                        .icon(assets::IconName::KeyRound)
-                                        .label(message("credentials_settings_manage"))
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.open_credentials(w, cx);
-                                        })),
-                                ),
-                            ),
-                    ),
-            )
-    }
-
     fn about_view(&self, cx: &Context<Self>) -> impl IntoElement {
         let version = t!("about_version", version = env!("CARGO_PKG_VERSION")).into_owned();
         div()
@@ -1554,63 +1408,6 @@ impl Workspace {
             .overflow_y_scrollbar()
             .into_any_element()
     }
-    fn setting_menu<T: Copy + PartialEq + 'static, const N: usize>(
-        &self,
-        key: &'static str,
-        options: [(&'static str, T); N],
-        cx: &Context<Workspace>,
-        selected: fn(&AppSettings) -> T,
-        apply: fn(&mut AppSettings, T),
-        decorate: impl Fn(Radio, SharedString, T) -> Radio,
-    ) -> Stateful<Div> {
-        let label = message(key);
-        let current = selected(self.settings.read(cx));
-        let controls =
-            RadioGroup::horizontal("options")
-                .selected_index(options.iter().position(|(_, value)| *value == current))
-                .children(options.map(|(key, value)| {
-                    decorate(Radio::new(key).min_h(px(32.)), message(key), value)
-                }))
-                .on_change(cx.listener(move |this, index: &usize, _, cx| {
-                    if let Some((_, value)) = options.get(*index) {
-                        let mut settings = this.settings.read(cx).clone();
-                        apply(&mut settings, *value);
-                        this.change_settings(settings, cx);
-                    }
-                }));
-        let group = div()
-            .id(key)
-            .role(Role::Group)
-            .aria_label(label.clone())
-            .child(
-                GroupBox::new()
-                    .gap_2()
-                    .title(Label::new(label).font_weight(FontWeight::MEDIUM))
-                    .child(controls),
-            );
-        let owner = cx.weak_entity();
-        context_menu::attach(group, move |mut menu, _, cx| {
-            let Some(workspace) = owner.upgrade() else {
-                return menu;
-            };
-            let current = selected(workspace.read(cx).settings.read(cx));
-            for (label, value) in options {
-                let owner = owner.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(message(label))
-                        .checked(value == current)
-                        .on_click(move |_, _, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                let mut settings = this.settings.read(cx).clone();
-                                apply(&mut settings, value);
-                                this.change_settings(settings, cx);
-                            });
-                        }),
-                );
-            }
-            menu
-        })
-    }
 }
 
 impl Render for Workspace {
@@ -1714,9 +1511,7 @@ impl Render for Workspace {
                     .clone()
                     .expect("repository form")
                     .into_any_element(),
-                Page::Settings => self
-                    .settings_view(window.viewport_size().height < px(480.), cx)
-                    .into_any_element(),
+                Page::Settings => self.settings_view(width, cx).into_any_element(),
                 Page::About => self.about_view(cx).into_any_element(),
                 Page::Operations => self
                     .operations
