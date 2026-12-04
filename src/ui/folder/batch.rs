@@ -263,7 +263,7 @@ impl Batch {
 #[derive(Clone)]
 pub(in crate::ui) struct BatchEvent {
     pub action: BatchAction,
-    pub time: chrono::DateTime<chrono::Utc>,
+    pub time: jiff::Timestamp,
     pub remote: OsString,
     pub paths: Vec<PathBuf>,
     pub result: Result<(), Arc<WriteError>>,
@@ -284,7 +284,7 @@ impl BatchActivity {
             .or_default();
         entries.push_front(BatchEvent {
             action,
-            time: chrono::Utc::now(),
+            time: jiff::Timestamp::now(),
             remote: item.remote.clone().expect("running operation has a remote"),
             paths: item
                 .trees

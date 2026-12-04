@@ -1,11 +1,11 @@
 pub(super) mod graph;
 
 pub(super) fn timestamp(seconds: i64) -> String {
-    chrono::DateTime::from_timestamp(seconds, 0)
+    jiff::Timestamp::from_second(seconds)
         .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
+            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
                 .to_string()
         })
-        .unwrap_or_else(|| seconds.to_string())
+        .unwrap_or_else(|_| seconds.to_string())
 }
