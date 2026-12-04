@@ -1,7 +1,7 @@
-use super::{Page, Workspace, context_menu, message, project_window, theme};
+use super::{Workspace, context_menu, icons, message, project_window, theme};
 use crate::storage::{AppSettings, Appearance, Language, ThemePalette};
 use gpui_kit::{
-    base::{Radio, RadioGroup},
+    base::{Link, Radio, RadioGroup},
     component::{
         ActiveTheme, Icon, IconName, Sizable, button::Button, label::Label, menu::PopupMenuItem,
         scroll::ScrollableElement,
@@ -92,32 +92,14 @@ impl Workspace {
                     .gap(px(14.))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("settings-title")
-                                    .role(Role::Heading)
-                                    .aria_level(1)
-                                    .aria_label(message("settings"))
-                                    .text_size(px(26.))
-                                    .line_height(px(34.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(message("settings")),
-                            )
-                            .child(
-                                Button::new("open-about")
-                                    .outline()
-                                    .icon(IconName::Info)
-                                    .label(message("about_patchfolio"))
-                                    .track_focus(&self.about_focus)
-                                    .on_click(
-                                        cx.listener(|this, _, w, cx| this.show(Page::About, w, cx)),
-                                    ),
-                            ),
+                            .id("settings-title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label(message("settings"))
+                            .text_size(px(26.))
+                            .line_height(px(34.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(message("settings")),
                     )
                     .child(
                         settings_section("settings_general", cx)
@@ -140,7 +122,8 @@ impl Workspace {
                                     .child(palettes),
                             ),
                     )
-                    .child(self.credentials_settings(cx)),
+                    .child(self.credentials_settings(cx))
+                    .child(about_settings(cx)),
             )
     }
 
@@ -269,6 +252,88 @@ impl Workspace {
                 ),
         )
     }
+}
+
+fn about_settings(cx: &App) -> impl IntoElement {
+    let repository = env!("CARGO_PKG_REPOSITORY");
+    let repository_label = message("about_repository");
+    let ring = cx.theme().ring;
+    settings_section("about_patchfolio", cx).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .min_w_0()
+                    .gap_3()
+                    .child(img(icons::APP_ICON_PATH).size_8().flex_none())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_x_4()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(Label::new(t!(
+                                        "about_version",
+                                        version = env!("CARGO_PKG_VERSION")
+                                    )))
+                                    .child(Label::new(t!(
+                                        "about_license",
+                                        license = env!("CARGO_PKG_LICENSE")
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(Label::new(repository_label.clone()))
+                                    .child(
+                                        Link::new("about-repository")
+                                            .href(repository)
+                                            .open_with(|url, _, _, cx| cx.open_url(url))
+                                            .accessibility_label(format!(
+                                                "{repository_label} {repository}"
+                                            ))
+                                            .cursor_pointer()
+                                            .underline()
+                                            .text_color(cx.theme().link)
+                                            .rounded(px(4.))
+                                            .px_1()
+                                            .min_h_8()
+                                            .flex()
+                                            .items_center()
+                                            .border_1()
+                                            .border_color(transparent_black())
+                                            .focus_visible(move |style| {
+                                                preference_focus(style, ring)
+                                            })
+                                            .child(repository),
+                                    ),
+                            ),
+                    ),
+            )
+            .when_some(crate::release_notifications::releases_page(), |row, url| {
+                row.child(
+                    Button::new("about-releases")
+                        .outline()
+                        .label(message("about_releases"))
+                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                )
+            }),
+    )
 }
 
 fn settings_section(key: &'static str, cx: &App) -> Stateful<Div> {

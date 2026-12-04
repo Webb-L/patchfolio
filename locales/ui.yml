@@ -249,8 +249,11 @@ about_version:
   en: "Version %{version}"
   zh-CN: "版本 %{version}"
 about_license:
-  en: License
-  zh-CN: 许可证
+  en: "License %{license}"
+  zh-CN: "许可证 %{license}"
+about_repository:
+  en: Project repository
+  zh-CN: 项目仓库
 about_releases:
   en: View GitHub releases
   zh-CN: 查看 GitHub 发布
