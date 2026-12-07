@@ -3,6 +3,7 @@
 - **功能编号** `005-release-notifications`
 - **输入** [功能规格](spec.md) · [实施计划](plan.md) · [技术调研](research.md) · [数据模型](data-model.md) · [发布与交互契约](contracts/release-notice.md) · [验收指南](quickstart.md)
 - **格式** `Tnnn` 为任务编号，`[USn]` 标识用户故事，`[P]` 表示该任务可在前置任务完成后与同批任务并行。代码路径以仓库根目录为准。
+- **归档说明** 勾选项对应原交付；后补的项目多窗口检查方式见验收指南，不代表该场景已补验。
 
 ## 工作阶段 1 · 准备
 
@@ -21,7 +22,7 @@
 
 - [X] T004 [P] [US1] 在 `src/release_notifications.rs` 实现匿名 HTTPS 分页读取、共享截止时间及响应体积上限。落实 `发布条目.tag_name`、`发布条目.draft` 和 `发布条目.prerelease` 的筛选规则。仅在完整读取后比较最高正式版与当前运行版本，任何页失败时舍弃整轮结果。用同址 `release_notifications` 夹具覆盖多页、数值排序、过滤项、无效来源或运行版本、同版或旧版、空结果、限流、超时和第二页失败。FR-001、FR-002、FR-005，SC-001、SC-003。[数据模型](data-model.md) · [发布列表契约](contracts/release-notice.md#github-发布列表) · [验收指南](quickstart.md)
 - [X] T005 [P] [US1] 在 `locales/ui.yml` 补齐含版本号的提醒文案和「查看发布」「关闭」操作名称，覆盖简体中文和英文。关闭操作优先复用现有文案。FR-003、FR-006。[应用内提醒契约](contracts/release-notice.md#应用内提醒)
-- [X] T006 [US1] 在 `src/ui/mod.rs` 和 `src/ui/release_notifications.rs` 由 `Workspace::new` 每次启动派发一次后台检查，以弱视图回投，窗口关闭后丢弃回调。用窗口底部的 `StatusBar` 和可聚焦按钮显示 `提醒.已验证版本`，保留原有焦点、滚动位置和 Git 反馈。用户激活「查看发布」时才用 `cx.open_url` 打开 `提醒.从固定仓库身份构造的发布页`。关闭本次提醒后，切换项目或重绘时保持关闭。FR-001、FR-003、FR-005、FR-006，SC-001、SC-003、SC-004。[数据模型](data-model.md) · [应用内提醒契约](contracts/release-notice.md#应用内提醒)
+- [X] T006 [US1] 在 `src/ui/mod.rs` 和 `src/ui/release_notifications.rs` 由 `Workspace::new` 在首窗派发一次后台检查，以弱视图回投，窗口关闭后丢弃回调。用窗口底部的 `StatusBar` 和可聚焦按钮显示 `提醒.已验证版本`，保留原有焦点、滚动位置和 Git 反馈。用户激活「查看发布」时才用 `cx.open_url` 打开 `提醒.从固定仓库身份构造的发布页`。关闭本次提醒后，切换项目或重绘时保持关闭。后续项目窗口不派发检查，不继承提醒。FR-001、FR-003、FR-005、FR-006，SC-001、SC-003、SC-004。[数据模型](data-model.md) · [应用内提醒契约](contracts/release-notice.md#应用内提醒)
 
 ## 工作阶段 4 · US2 关闭已知版本的提醒（P2）
 
