@@ -54,6 +54,15 @@ pub enum Appearance {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectWindow {
+    #[default]
+    Ask,
+    Current,
+    New,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePalette {
     Celadon,
@@ -74,6 +83,8 @@ pub struct AppSettings {
     pub language_preference: Language,
     pub appearance: Appearance,
     pub theme_palette: ThemePalette,
+    pub project_window: ProjectWindow,
+    pub ssh_identity: Option<OsString>,
     pub session: SessionSettings,
 }
 

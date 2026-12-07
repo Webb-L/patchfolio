@@ -372,6 +372,9 @@ ColorPicker:
     zh-TW: 透明度
     it: Alfa
 Dialog:
+  close:
+    en: Close
+    zh-CN: 关闭
   ok:
     en: OK
     ja: "OK"
@@ -420,6 +423,12 @@ List:
     zh-TW: 搜尋...
     it: Ricerca...
 Input:
+  Find text:
+    en: Find text
+    zh-CN: 查找文本
+  Replacement text:
+    en: Replacement text
+    zh-CN: 替换文本
   Decrement:
     en: Decrement
     ja: "減らす"
@@ -492,6 +501,22 @@ Input:
     zh-CN: 全选
     zh-HK: 全選
     zh-TW: 全選
+  No Guesses Found:
+    en: No Guesses Found
+    ja: "候補が見つかりません"
+    pt-BR: "Nenhuma sugestão encontrada"
+    ru: "Нет вариантов"
+    zh-CN: 未找到建议
+    zh-HK: 找不到建議
+    zh-TW: 找不到建議
+  Learn Spelling:
+    en: Learn Spelling
+    ja: "スペルを学習"
+    pt-BR: "Aprender ortografia"
+    ru: "Запомнить написание"
+    zh-CN: 学习拼写
+    zh-HK: 學習拼字
+    zh-TW: 學習拼字
   Go to Definition:
     en: Go to Definition
     ja: "定義へ移動"

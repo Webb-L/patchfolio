@@ -1,5 +1,5 @@
-# GPUI Component 0.11.0
+# GPUI Component 0.12.0
 
-这是 crates.io 上 `gpui-component` 0.11.0 的源码，对应 [gpui-kit e97fe43](https://github.com/longbridge/gpui-kit/tree/e97fe438129c5e4ccab504f2e6fafd9a4e396bba/crates/component)。许可证见 `LICENSE-APACHE`。
+这是 crates.io 上 `gpui-component` 0.12.0 的源码，对应 [gpui-kit 7fa360a](https://github.com/longbridge/gpui-kit/tree/7fa360ad951364126c9d76b4842e2765b054c19f/crates/component)。许可证见 `LICENSE-APACHE`。
 
-`src/menu/menu_item.rs` 复用 GPUI Base 的禁用状态扩展，给原有菜单节点发布禁用状态，供平台辅助功能读取。Linux 通过 [AccessKit AT-SPI 本地补丁](../accesskit-atspi-common/PATCHFOLIO.md) 将该标记转换为原生状态。上游采用等效实现后可移除本地补丁。
+保留 Patchfolio 的对话框样式和输入控件扩展，并升级文本差异与语法高亮依赖。GPUI Component 0.12.0 自带菜单节点的禁用状态映射。

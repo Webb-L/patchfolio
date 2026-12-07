@@ -1,7 +1,5 @@
 //! Disabled semantics on a control's accessibility node.
 //!
-//! Patchfolio exposes the extension so GPUI Component menu items can reuse it.
-//!
 //! GPUI has no `aria_disabled` setter, so a disabled control would reach
 //! assistive technology as one that accepts input. [`A11yDisabledExt`] wraps the
 //! control's root element without adding a layout node, a focus stop or an

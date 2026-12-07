@@ -275,7 +275,7 @@ mod windows {
         let mut status = IO_STATUS_BLOCK::default();
         // SAFETY: the source handle is synchronous; both handles and the aligned buffer remain live.
         let result = unsafe {
-            (*info).Anonymous.ReplaceIfExists = replace;
+            (*info).Anonymous.ReplaceIfExists = u8::from(replace);
             (*info).RootDirectory = to.as_raw_handle().cast();
             (*info).FileNameLength = name_bytes as u32;
             std::ptr::copy_nonoverlapping(

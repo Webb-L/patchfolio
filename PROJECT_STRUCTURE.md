@@ -9,11 +9,11 @@
 | 包与目标 | 一个 Cargo 包 `patchfolio`，包含桌面二进制目标 `src/main.rs` 和同包内部库目标 `src/lib.rs`。使用 `publish = false`，安装产物通过应用打包发布。 |
 | Edition 与解析器 | 在包清单声明 `edition = "2024"`，由 Cargo 采用 resolver 3。格式化沿用 Edition 2024 的默认风格。 |
 | 固定开发工具链 | 在 `rust-toolchain.toml` 固定经过验证的稳定补丁版本，使用 `minimal` profile 并声明 `rustfmt` 和 `clippy` 组件。首轮选择 Rust **1.100.1**，为 2026-11-30 核对时的官方稳定版。开发、原生构建与 CI 读取同一配置。 |
-| 最低支持版本 | `Cargo.toml` 的 `rust-version` 表示已验证的最低 Rust 版本。GPUI Kit 0.11.0 上游锁定依赖的已知底线为 Rust 1.92。以项目自身 `Cargo.lock` 和三平台构建结果确定并维护 MSRV。 |
-| 依赖锁定 | 将 `Cargo.lock` 纳入版本管理，构建、Clippy、测试和打包前构建使用 `--locked`。GPUI Kit 固定 `=0.11.0`，通过其门面使用配套 GPUI。新增依赖须服务于当前功能，按使用场景放入普通、平台特定或开发依赖。 |
+| 最低支持版本 | `Cargo.toml` 的 `rust-version` 表示已验证的最低 Rust 版本。以项目自身 `Cargo.lock` 和三平台构建结果确定并维护 MSRV。 |
+| 依赖锁定 | 将 `Cargo.lock` 纳入版本管理，构建、Clippy、测试和打包前构建使用 `--locked`。GPUI Kit 固定 `=0.12.0`，通过其门面使用配套 GPUI。新增依赖须服务于当前功能，按使用场景放入普通、平台特定或开发依赖。 |
 | 版本更新 | 工具链、依赖和原生打包工具的版本升级在变更中明确记录，检查锁文件差异并验证受影响平台。 |
 
-[Cargo 布局](https://doc.rust-lang.org/cargo/guide/project-layout.html) · [Rust 2024 解析器](https://doc.rust-lang.org/edition-guide/rust-2024/cargo-resolver.html) · [稳定版清单](https://static.rust-lang.org/dist/channel-rust-stable.toml) · [Rustup 工具链文件](https://rust-lang.github.io/rustup/overrides.html#the-toolchain-file) · [Cargo 锁文件](https://doc.rust-lang.org/cargo/faq.html#why-have-cargolock-in-version-control) · [GPUI Kit 安装要求](https://github.com/longbridge/gpui-kit/blob/v0.11.0/website/docs/installation.md)
+[Cargo 布局](https://doc.rust-lang.org/cargo/guide/project-layout.html) · [Rust 2024 解析器](https://doc.rust-lang.org/edition-guide/rust-2024/cargo-resolver.html) · [稳定版清单](https://static.rust-lang.org/dist/channel-rust-stable.toml) · [Rustup 工具链文件](https://rust-lang.github.io/rustup/overrides.html#the-toolchain-file) · [Cargo 锁文件](https://doc.rust-lang.org/cargo/faq.html#why-have-cargolock-in-version-control) · [GPUI Kit 安装要求](https://github.com/longbridge/gpui-kit/blob/v0.12.0/website/docs/installation.md)
 
 ## 目录与归属
 

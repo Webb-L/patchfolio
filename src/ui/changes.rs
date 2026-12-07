@@ -1,13 +1,16 @@
+mod selection;
+mod template;
+
 use super::{
-    context_menu::{self, attach, copy_item, target_item},
-    diff::{LONG_LINE_BYTES, describe, file_path, line_cell},
+    context_menu::{self, attach, confirm_target, copy_item, target_item},
+    diff::{LONG_LINE_BYTES, describe, file_path, line_cell_with_code, line_excerpt},
     message,
     organization::OpenOrganization,
     panel_feedback,
 };
 use crate::git::{
     GitError,
-    changes::{Change, Changes, Review, Scope, Side},
+    changes::{Change, Changes, Review, Scope, Side, commit_template},
     diff::{DiffLine, FileDiff},
     repository::{RefreshQueue, Worktree, WriteError},
 };
@@ -26,13 +29,23 @@ use gpui_kit::{
     *,
 };
 use rust_i18n::t;
+use selection::{Point as CodePoint, Selection, Version};
 use std::{
     ops::Range,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
+use template::TemplateAction;
+
+const PREVIEW_ROW_HEIGHT: Pixels = px(26.);
+const SCROLL_GESTURE_GAP: Duration = Duration::from_millis(220);
+
+pub(super) struct AdjacentChange {
+    pub(super) previous: bool,
+}
 
 #[derive(Clone, Copy)]
 enum PreviewRow {
@@ -83,6 +96,8 @@ pub(super) struct ChangesView {
     rows: PreviewRows,
     scope: Option<Scope>,
     draft: Entity<TextareaState>,
+    configured_template: Option<commit_template::CommitTemplate>,
+    template_read: Option<Arc<AtomicBool>>,
     confirmation: Option<Arc<Changes>>,
     notice: Option<(&'static str, String)>,
     read: Option<Arc<AtomicBool>>,
@@ -92,6 +107,9 @@ pub(super) struct ChangesView {
     expanded: bool,
     scroll: UniformListScrollHandle,
     preview_focus: FocusHandle,
+    selection: Option<Selection>,
+    selecting: bool,
+    last_scroll: Option<Instant>,
 }
 
 fn side_key(side: Side) -> &'static str {
@@ -102,6 +120,7 @@ fn side_key(side: Side) -> &'static str {
 }
 
 impl EventEmitter<OpenOrganization> for ChangesView {}
+impl EventEmitter<AdjacentChange> for ChangesView {}
 
 impl ChangesView {
     pub(super) fn new(
@@ -110,8 +129,8 @@ impl ChangesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let draft = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4));
-        Self {
+        let draft = cx.new(|cx| TextareaState::new(window, cx));
+        let mut view = Self {
             tree,
             queue,
             changes: None,
@@ -121,6 +140,8 @@ impl ChangesView {
             rows: Default::default(),
             scope: None,
             draft,
+            configured_template: None,
+            template_read: None,
             confirmation: None,
             notice: None,
             read: None,
@@ -130,7 +151,12 @@ impl ChangesView {
             expanded: false,
             scroll: UniformListScrollHandle::new(),
             preview_focus: cx.focus_handle().tab_stop(true),
-        }
+            selection: None,
+            selecting: false,
+            last_scroll: None,
+        };
+        view.template_action(TemplateAction::Load, window, cx);
+        view
     }
 
     pub(super) fn show_summary(&mut self, cx: &mut Context<Self>) {
@@ -139,6 +165,7 @@ impl ChangesView {
         self.review = None;
         self.rows = Default::default();
         self.scope = None;
+        self.selection = None;
         self.confirmation = None;
         self.expanded = false;
         cx.notify();
@@ -236,6 +263,7 @@ impl ChangesView {
                             || view.is_none();
                         if stale {
                             this.scope = None;
+                            this.selection = None;
                             this.notice = Some(("changes_stale", String::new()));
                         }
                         this.review = view.map(Arc::new);
@@ -246,6 +274,7 @@ impl ChangesView {
                         this.review = None;
                         this.rows = Default::default();
                         this.scope = None;
+                        this.selection = None;
                     }
                 }
                 cx.notify();
@@ -281,6 +310,9 @@ impl ChangesView {
         self.review = None;
         self.rows = Default::default();
         self.scroll = UniformListScrollHandle::new();
+        self.selection = None;
+        self.selecting = false;
+        self.last_scroll = None;
         self.scope = Some(Scope::File);
         self.notice = None;
         self.confirmation = None;
@@ -289,6 +321,50 @@ impl ChangesView {
         } else {
             cx.notify();
         }
+    }
+
+    pub(super) fn enter_from_scroll(
+        &mut self,
+        previous: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_scroll = Some(Instant::now());
+        if previous {
+            self.scroll.scroll_to_bottom();
+        }
+        w.focus(&self.preview_focus, cx);
+    }
+
+    fn scroll_preview(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.read.is_some() || self.writing || self.selecting {
+            return;
+        }
+        let delta = event.delta.pixel_delta(PREVIEW_ROW_HEIGHT);
+        if event.modifiers.modified() || delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
+            return;
+        }
+        let now = Instant::now();
+        let discrete = !event.delta.precise();
+        let new_gesture = discrete
+            || event.touch_phase == TouchPhase::Started
+            || self
+                .last_scroll
+                .is_none_or(|last| now.duration_since(last) >= SCROLL_GESTURE_GAP);
+        self.last_scroll = Some(now);
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let offset = scroll.offset();
+        let bottom = -scroll.max_offset().y;
+        let next = (offset.y + delta.y).clamp(bottom, px(0.));
+        if next != offset.y {
+            scroll.set_offset(point(offset.x, next));
+            cx.notify();
+        } else if new_gesture {
+            cx.emit(AdjacentChange {
+                previous: delta.y > px(0.),
+            });
+        }
+        cx.stop_propagation();
     }
 
     fn write(
@@ -327,6 +403,7 @@ impl ChangesView {
                             this.pick = None;
                             this.review = None;
                             this.rows = Default::default();
+                            this.selection = None;
                             this.expanded = false;
                         }
                         (success, String::new())
@@ -357,6 +434,49 @@ impl ChangesView {
             return;
         };
         self.apply_scope(review, scope, window, cx);
+    }
+
+    fn confirm_discard(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(review) = self.review.clone().filter(|review| review.can_discard()) else {
+            return;
+        };
+        let scope = format!(
+            "{}\n\n{}\n{}",
+            message("changes_discard_effect"),
+            self.tree.root_path.display(),
+            file_path(review.file())
+        );
+        let view = cx.entity().downgrade();
+        confirm_target(
+            w,
+            cx,
+            message("changes_discard"),
+            scope.into(),
+            move |w, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if this.writing
+                        || this.tree_writing
+                        || this.read.is_some()
+                        || this
+                            .review
+                            .as_ref()
+                            .is_none_or(|current| !Arc::ptr_eq(current, &review))
+                    {
+                        this.notice = Some(("changes_stale", String::new()));
+                        cx.notify();
+                        return;
+                    }
+                    let queue = this.queue.clone();
+                    this.write(
+                        w,
+                        cx,
+                        "changes_discarded",
+                        move || review.discard(&queue),
+                        false,
+                    );
+                });
+            },
+        );
     }
 
     fn apply_scope(
@@ -491,25 +611,116 @@ impl ChangesView {
         partial: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let cell = line_cell(Some(line), numbers, None, [], cx);
+        let old_visible = numbers[0] && line.old_number.is_some();
+        let new_visible = numbers[1] && line.new_number.is_some();
+        let version = if new_visible {
+            Version::New
+        } else {
+            Version::Old
+        };
+        let row = (h, i);
+        let cell = line_cell_with_code(Some(line), numbers, cx, |line| {
+            let display = String::from_utf8_lossy(&line.content).replace('\t', "    ");
+            let mut text = line_excerpt(&display);
+            let visible_len = if display.len() > LONG_LINE_BYTES {
+                text.len() - '…'.len_utf8()
+            } else {
+                text.len()
+            };
+            if line.no_newline && visible_len == display.len() {
+                text.push_str("  ⏎̸");
+            }
+            let highlighted = self
+                .selection
+                .filter(|selection| match selection.version {
+                    Version::Old => old_visible,
+                    Version::New => new_visible,
+                })
+                .and_then(|selection| selection.offsets(row, visible_len));
+            let selection_style = HighlightStyle {
+                background_color: Some(cx.theme().accent),
+                color: Some(cx.theme().accent_foreground),
+                ..Default::default()
+            };
+            let text = StyledText::new(text).with_highlights(
+                highlighted
+                    .filter(|r| !r.is_empty())
+                    .map(|r| (r, selection_style)),
+            );
+            let layout = text.layout().clone();
+            let position = move |x| CodePoint {
+                row,
+                offset: layout.line_layout_for_index(0).map_or(0, |line| {
+                    line.unwrapped_layout
+                        .closest_index_for_x(x - layout.bounds().left())
+                        .min(visible_len)
+                }),
+            };
+            let click_position = position.clone();
+            div()
+                .flex()
+                .items_center()
+                .h_full()
+                .cursor_text()
+                .whitespace_nowrap()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                        let point = click_position(event.position.x);
+                        this.selecting = true;
+                        if let Some(selection) = &mut this.selection
+                            && event.modifiers.shift
+                            && match selection.version {
+                                Version::Old => old_visible,
+                                Version::New => new_visible,
+                            }
+                        {
+                            selection.head = point;
+                        } else {
+                            this.selection = Some(Selection {
+                                version,
+                                anchor: point,
+                                head: point,
+                            });
+                        }
+                        w.focus(&this.preview_focus, cx);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                    if this.selecting
+                        && event.dragging()
+                        && let Some(selection) = &mut this.selection
+                        && match selection.version {
+                            Version::Old => old_visible,
+                            Version::New => new_visible,
+                        }
+                    {
+                        let point = position(event.position.x);
+                        if selection.head != point {
+                            selection.head = point;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .child(text)
+                .into_any_element()
+        });
         let name = describe(line);
         let action = partial && (line.old_number.is_none() || line.new_number.is_none());
         let item = action
             .then(|| self.scope_menu_item(Scope::Lines([(h, i)].into()), cx))
             .flatten();
-        let copy = (line.content.len() > LONG_LINE_BYTES)
-            .then(|| self.review.clone())
-            .flatten();
-        let has_copy = copy.is_some();
-        let menu = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+        let view = cx.entity().downgrade();
+        let menu = move |mut menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
             if let Some(item) = &item {
                 menu = menu.item(item());
             }
-            if let Some(review) = &copy
-                && let FileDiff::Text(hunks) = review.diff()
+            if let Some(view) = view.upgrade()
+                && let Some(text) = view.read(cx).copy_preview(Some((row, version)))
             {
-                let full = String::from_utf8_lossy(&hunks[h].lines[i].content);
-                menu = menu.item(copy_item(message("menu_copy_text"), full));
+                menu = menu.item(copy_item(message("menu_copy_text"), text));
             }
             menu
         };
@@ -520,6 +731,9 @@ impl ChangesView {
             let button = Button::new(id)
                 .small()
                 .ghost()
+                .px_0()
+                .h_full()
+                .line_height(PREVIEW_ROW_HEIGHT)
                 .w_full()
                 .child(cell)
                 .accessibility_label(name)
@@ -541,24 +755,50 @@ impl ChangesView {
             div()
                 .flex_1()
                 .min_w_0()
-                .h(px(26.))
+                .h_full()
                 .child(attach(button, menu))
                 .into_any_element()
         } else {
-            div()
-                .id(ElementId::Name(
-                    format!("context-{h}-{i}-{}", numbers[0]).into(),
-                ))
-                .role(Role::Group)
-                .flex_1()
-                .min_w_0()
-                .h(px(24.))
-                .flex()
-                .child(cell)
-                .aria_label(name)
-                .when(has_copy, |cell| attach(cell, menu))
-                .into_any_element()
+            attach(
+                div()
+                    .id(ElementId::Name(
+                        format!("context-{h}-{i}-{}", numbers[0]).into(),
+                    ))
+                    .role(Role::Group)
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .child(cell)
+                    .aria_label(name),
+                menu,
+            )
+            .into_any_element()
         }
+    }
+
+    fn copy_preview(&self, line: Option<((usize, usize), Version)>) -> Option<String> {
+        let review = self.review.as_ref()?;
+        let FileDiff::Text(hunks) = review.diff() else {
+            return None;
+        };
+        let path = &review.file().path;
+        if let Some(text) = self
+            .selection
+            .and_then(|selection| selection.clipboard(path, hunks))
+        {
+            return Some(text);
+        }
+        let (row, version) = line?;
+        Selection {
+            version,
+            anchor: CodePoint { row, offset: 0 },
+            head: CodePoint {
+                row,
+                offset: usize::MAX,
+            },
+        }
+        .clipboard(path, hunks)
     }
 
     fn preview(&self, paired: bool, compact: bool, cx: &Context<Self>) -> AnyElement {
@@ -566,6 +806,11 @@ impl ChangesView {
         let panel = div()
             .id("changes-preview")
             .flex_1()
+            .when(!self.expanded, |panel| {
+                panel.flex_initial().when(count != 0, |panel| {
+                    panel.h(PREVIEW_ROW_HEIGHT * count + px(if compact { 2. } else { 10. }))
+                })
+            })
             .min_h_0()
             .min_w_0()
             .flex()
@@ -580,6 +825,15 @@ impl ChangesView {
                     .border_1()
                     .border_color(transparent_black())
                     .focus_visible(|s| s.border_color(cx.theme().ring))
+                    .on_scroll(cx.listener(Self::scroll_preview))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.selecting = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.selecting = false),
+                    )
             });
         if count == 0 {
             if self.pick.is_some() && (self.read.is_some() || self.writing) {
@@ -610,9 +864,18 @@ impl ChangesView {
             .relative()
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
                 let state = this.scroll.0.borrow();
-                let top = ((-state.base_handle.offset().y) / px(26.)).max(0.) as usize;
-                let page = (state.base_handle.bounds().size.height / px(26.)).max(1.) as usize;
+                let top = ((-state.base_handle.offset().y) / PREVIEW_ROW_HEIGHT).max(0.) as usize;
+                let page =
+                    (state.base_handle.bounds().size.height / PREVIEW_ROW_HEIGHT).max(1.) as usize;
                 drop(state);
+                if e.keystroke.key == "c"
+                    && e.keystroke.modifiers.secondary(cx)
+                    && let Some(text) = this.copy_preview(None)
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.stop_propagation();
+                    return;
+                }
                 if context_menu::is_trigger(e) {
                     let scope = this
                         .scope
@@ -626,10 +889,42 @@ impl ChangesView {
                             _ => None,
                         })
                         .unwrap_or(Scope::File);
-                    if let Some(item) = this.scope_menu_item(scope, cx) {
+                    let row = this
+                        .rows
+                        .get(paired)
+                        .iter()
+                        .skip(top)
+                        .find_map(|row| match *row {
+                            PreviewRow::Lines(h, a, b) => Some((h, a, b)),
+                            PreviewRow::Hunk(_) => None,
+                        });
+                    let copy = row.and_then(|(h, a, b)| {
+                        let review = this.review.as_ref()?;
+                        let FileDiff::Text(hunks) = review.diff() else {
+                            return None;
+                        };
+                        let i = b.or(a)?;
+                        let version =
+                            if (paired && b.is_none()) || hunks[h].lines[i].new_number.is_none() {
+                                Version::Old
+                            } else {
+                                Version::New
+                            };
+                        this.copy_preview(Some(((h, i), version)))
+                    });
+                    let item = this.scope_menu_item(scope, cx);
+                    if item.is_some() || copy.is_some() {
                         let anchor = context_menu::list_anchor(&this.scroll, top);
                         cx.stop_propagation();
-                        context_menu::show(w, cx, anchor, move |menu, _, _| menu.item(item()));
+                        context_menu::show(w, cx, anchor, move |mut menu, _, _| {
+                            if let Some(item) = item {
+                                menu = menu.item(item());
+                            }
+                            if let Some(text) = copy {
+                                menu = menu.item(copy_item(message("menu_copy_text"), text));
+                            }
+                            menu
+                        });
                     }
                     return;
                 }
@@ -655,6 +950,7 @@ impl ChangesView {
                 )
                 .flex_1()
                 .min_h_0()
+                .overflow_y_hidden()
                 .track_scroll(&self.scroll),
             )
             .vertical_scrollbar(&self.scroll)
@@ -682,7 +978,10 @@ impl ChangesView {
                     .aria_row_index(i)
                     .flex()
                     .items_center()
-                    .h(px(26.))
+                    .h(PREVIEW_ROW_HEIGHT)
+                    .line_height(PREVIEW_ROW_HEIGHT)
+                    .text_size(px(13.))
+                    .font_family(cx.theme().mono_font_family.clone())
                     .w_full();
                 Some(match *self.rows.get(paired).get(i)? {
                     PreviewRow::Hunk(h) => {
@@ -751,11 +1050,12 @@ impl ChangesView {
         let disabled = self.writing || self.tree_writing || !self.summary_current || blocked;
         let staged = self.changes.as_ref().map(|c| c.files(Side::Staged).len());
         let head = self.changes.as_ref().and_then(|c| c.head());
-        let mut details = div().flex_none().flex().flex_col().gap_1();
+        let mut details = div().flex_1().min_h_0().flex().flex_col().gap_1();
         if blocked {
             details = details.child(
                 div()
                     .id("changes-operation")
+                    .flex_none()
                     .role(Role::Status)
                     .aria_label(message("changes_operation"))
                     .child(message("changes_operation")),
@@ -778,6 +1078,7 @@ impl ChangesView {
             details = details.child(
                 div()
                     .id("amend-warning")
+                    .flex_none()
                     .role(Role::Alert)
                     .aria_label(warning.clone())
                     .child(
@@ -804,60 +1105,6 @@ impl ChangesView {
                         })),
                 );
         } else {
-            let status: SharedString = match staged {
-                None => message("history_loading"),
-                Some(0) => message("changes_no_staged"),
-                Some(count) => t!("changes_staged_count", count = count)
-                    .into_owned()
-                    .into(),
-            };
-            let label = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_x_2()
-                .when(compact_review, |label| {
-                    label
-                        .flex_none()
-                        .flex_col()
-                        .items_start()
-                        .line_height(px(14.))
-                })
-                .child(message("changes_message"))
-                .child(
-                    Label::new(status)
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
-                );
-            let editor = Textarea::new(&self.draft)
-                .h(px(if compact_review { 30. } else { 52. }))
-                .aria_label(message("changes_message"))
-                .readonly(self.writing);
-            details = details.child(
-                div()
-                    .flex()
-                    .when_else(
-                        compact_review,
-                        |row| row.items_center().gap_2(),
-                        |column| column.flex_col().gap_1(),
-                    )
-                    .child(label)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .when(compact_review, |editor| editor.flex_1())
-                            .child(editor),
-                    ),
-            );
-            if self.changes.is_some() && head.is_none() {
-                details = details.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(message("unborn")),
-                );
-            }
             actions = actions
                 .child(
                     Button::new("commit")
@@ -875,24 +1122,71 @@ impl ChangesView {
                         .on_click(cx.listener(|this, _, w, cx| this.commit(true, w, cx))),
                 );
         }
-        div()
+        actions = actions.child(self.template_button(compact_review, cx));
+        let status: SharedString = match staged {
+            None => message("history_loading"),
+            Some(0) => message("changes_no_staged"),
+            Some(count) => t!("changes_staged_count", count = count)
+                .into_owned()
+                .into(),
+        };
+        let label = div()
             .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x_2()
+            .when(compact_review, |label| {
+                label
+                    .flex_none()
+                    .flex_col()
+                    .items_start()
+                    .line_height(px(14.))
+            })
+            .child(message("changes_message"))
+            .child(
+                Label::new(status)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        let editor = Textarea::new(&self.draft)
+            .h(relative(1.))
+            .aria_label(message("changes_message"))
+            .readonly(self.writing);
+        details = details.child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .when_else(
+                    compact_review,
+                    |row| row.items_center().gap_2(),
+                    |column| column.flex_col().gap_1(),
+                )
+                .child(label)
+                .child(div().h_full().min_h_0().min_w_0().flex_1().child(editor)),
+        );
+        if self.changes.is_some() && head.is_none() {
+            details = details.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message("unborn")),
+            );
+        }
+        div()
+            .flex_1()
             .flex()
             .flex_col()
             .min_h_0()
-            .max_h(relative(if compact_review { 0.43 } else { 0.64 }))
             .gap_1()
             .pt_2()
             .when(compact_review, |composer| composer.pt_1())
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(
-                div()
-                    .id("commit-details")
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(details),
-            )
+            .child(details)
             .child(actions)
             .into_any_element()
     }
@@ -901,6 +1195,7 @@ impl ChangesView {
 impl Drop for ChangesView {
     fn drop(&mut self) {
         cancel_read(&mut self.read);
+        cancel_read(&mut self.template_read);
     }
 }
 
@@ -926,6 +1221,14 @@ impl Render for ChangesView {
             .when(compact, |root| root.gap_1().p_2());
         let mut review_panel = div()
             .flex_1()
+            .when(!self.expanded, |panel| {
+                let height = if self.confirmation.is_some() {
+                    0.38
+                } else {
+                    0.54
+                };
+                panel.flex_none().max_h(relative(height))
+            })
             .min_h_0()
             .overflow_hidden()
             .flex()
@@ -938,6 +1241,10 @@ impl Render for ChangesView {
                 .review
                 .as_ref()
                 .is_some_and(|review| review.can_apply());
+            let can_discard = self
+                .review
+                .as_ref()
+                .is_some_and(|review| review.can_discard());
             let has_text = self
                 .review
                 .as_ref()
@@ -1012,6 +1319,17 @@ impl Render for ChangesView {
                             .disabled(!can_apply || busy || self.scope.is_none())
                             .on_click(cx.listener(|this, _, w, cx| this.apply(w, cx))),
                     )
+                    .when(*side == Side::Unstaged, |bar| {
+                        bar.child(
+                            Button::new("change-discard")
+                                .small()
+                                .label(message("changes_discard"))
+                                .disabled(!can_discard || busy)
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.confirm_discard(w, cx)),
+                                ),
+                        )
+                    })
                     .child(
                         Button::new("change-paired")
                             .small()
@@ -1068,6 +1386,8 @@ impl Render for ChangesView {
             .when(!self.expanded, |root| {
                 root.child(self.composer(compact_review, cx))
             })
-            .child(panel_feedback(progress, notice))
+            .when(progress.is_some() || notice.is_some(), |root| {
+                root.child(panel_feedback(progress, notice))
+            })
     }
 }

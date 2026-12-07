@@ -10,7 +10,7 @@ Linux x86_64 和 ARM64、Windows x64 和 ARM64、macOS arm64。Linux 覆盖 Wayl
 
 ## Stack
 
-Rust、Longbridge GPUI Kit 0.11.0、系统 Git 2.43+。安装分发使用 cargo-packager。
+Rust、Longbridge GPUI Kit 0.12.0、系统 Git 2.43+。安装分发使用 cargo-packager。
 
 ## Users
 

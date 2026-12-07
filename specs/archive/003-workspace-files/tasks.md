@@ -45,9 +45,11 @@ description: "工作区文件页的实施任务、依赖与验收"
 
 ## 阶段 5 · US3 预览 Markdown 并从浮窗执行命令（P1）
 
-**目标**　编辑时同步查看 Markdown，运行代码块时先查看完整命令，再通过浮窗内的独立按钮执行。
+**目标**　编辑时同步查看 Markdown，从可运行代码打开浮窗，先查看完整命令，再通过浮窗内的独立按钮交给外部终端。
 
-**独立验收**　执行 Q04。按三种方式查看与取消命令均启动零次，浮窗内确认启动一次，核对目录、输出、退出和停止。
+**独立验收**　执行 [Q04](quickstart.md#执行验收)。查看与取消命令均启动零次，浮窗内确认启动一次，核对终端交接、工作目录、启动失败及过期提示。
+
+以下勾选记录归档初版实施。T017–T019 中的进程组、应用内双流和停止等命令行为已由外部终端交接取代，当前行为以 FR-008 至 FR-011 为准。
 
 - [X] T016 [P] [US3] 在 `src/ui/folder/files/markdown_tests.rs` 编写预览与运行门回归，以计数测试启动器验证打开、重渲染、浮窗默认 Enter、取消和重复动作，以及独立按钮激活和快照过期。对应 FR-008 至 FR-011、SC-004。
 - [X] T017 [P] [US3] 在 `src/process.rs` 统一 Git 和 Markdown 命令共用的进程组与 Job Object 管理，通过 `src/lib.rs`、`src/git/mod.rs` 接入 Git，并使用 `src/git/tests.rs` 验证进程取消和回收行为。
@@ -88,7 +90,7 @@ description: "工作区文件页的实施任务、依赖与验收"
 - [X] T035 [P] 以 `Cargo.toml`、`Cargo.lock` 执行格式检查、锁定 Clippy、测试及构建，覆盖 `tests/history_review.rs`、`tests/staging.rs`、`tests/recovery.rs`、`tests/session.rs` 和 `tests/localization.rs`。核对新文件搜索与现有 HEAD 路径审阅、Git 暂存和冲突处理的回归。
 - [X] T036 [P] 按 `specs/archive/003-workspace-files/quickstart.md` 执行并记录 Q01 至 Q07 的原生结果，覆盖 Linux Wayland、Linux X11、Windows x64 和 macOS arm64。核对系统回收拒绝、无覆盖移动、命令停止、两种语言、深浅主题、常规窗及窄窗、输入法和读屏。[通过项与受阻项](quickstart.md#验收记录--2026-12-01)
 
-Windows x64 与 macOS arm64 已用同一份当前源码完成锁定构建、全套自动化测试和桌面复验，macOS 九类页面的键盘菜单逐项通过。[当前源码复验](quickstart.md#当前源码原生复验--2026-12-02)
+Windows x64 与 macOS arm64 曾用同一份候选源码完成锁定构建、全套自动化测试和桌面复验，macOS 九类页面的键盘菜单逐项通过。T036 的命令停止是初版验收项，不是现行 Q04 的验收结果。[候选源码复验](quickstart.md#候选源码原生复验--2026-12-02)
 
 ## 依赖与执行顺序
 

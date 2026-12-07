@@ -2,7 +2,7 @@
 
 ## 前置条件
 
-在仓库根目录使用 `rust-toolchain.toml` 指定的工具链和 Git 2.43+。原生环境使用 Linux x86_64 的 Wayland 与 X11、Windows x64、macOS arm64。先完成实现，再执行下面的已锁定版本构建和测试。[项目构建约定](../../../PROJECT_STRUCTURE.md#检查与交付)
+在仓库根目录使用 `rust-toolchain.toml` 指定的工具链和 Git 2.43+。原生环境使用 Linux x86_64 的 Wayland 与 X11、Windows x64、macOS arm64。Q04 需要本机能打开外部终端。执行下面的锁定版本构建和测试。[项目构建约定](../../../PROJECT_STRUCTURE.md#检查与交付)
 
 ```sh
 cargo fmt --all -- --check
@@ -36,9 +36,12 @@ printf 'needle other\n' > "$fixture/other/sample.txt"
 printf 'needle plain\n' > "$fixture/plain/sample.txt"
 printf 'needle ignored\n' > "$fixture/repo/ignored/proof.txt"
 printf 'needle search-only\n' > "$fixture/repo/search-only.txt"
+printf 'hidden entry\n' > "$fixture/repo/.hidden"
+printf 'hidden and ignored entry\n' > "$fixture/repo/.hidden-ignored"
 printf '\000\377' > "$fixture/repo/binary.dat"
+awk 'BEGIN { for (i = 1; i <= 8001; i++) print "large text" }' > "$fixture/repo/large.txt"
 printf 'ignored/\n!ignored/proof.txt\n' > "$fixture/repo/.gitignore"
-printf 'search-only.txt\n' > "$fixture/repo/.ignore"
+printf 'search-only.txt\n.hidden-ignored\n' > "$fixture/repo/.ignore"
 printf 'ignored/\n!ignored/proof.txt\n' > "$fixture/repo/.dockerignore"
 for ((n=1; n<=10000; n++)); do
   printf 'fixture\n' > "$fixture/repo/many/$n.txt"
@@ -49,22 +52,26 @@ cat > "$fixture/repo/README.md" <<'MARKDOWN'
 - [有效链接](sample.txt)
 - [失效链接](missing.txt)
 
-```sh
-printf '普通代码块\n'
+```text
+这是不提供运行入口的代码块
 ```
+
+```sh
+pwd
+```
+
+行内代码示例：`pwd`
 
 ```run-sh
 pwd
 printf 'stdout\n'
 printf 'stderr\n' >&2
-exit 7
 ```
 
 ```run-powershell
 Get-Location
 Write-Output 'stdout'
 [Console]::Error.WriteLine('stderr')
-exit 7
 ```
 MARKDOWN
 printf '%s\n' "$fixture"
@@ -75,18 +82,18 @@ printf '%s\n' "$fixture"
 | 场景 | 操作与通过条件 |
 | --- | --- |
 | Q01 · 文件范围和管理 | 依次选择「全部仓库」、`repo`、`linked` 和 `other`。同名文件须打开对应内容，项目范围可看到 `plain`。在 `plain` 中执行新建、改名、复制、移动、回收及系统定位。核对重名时目标仍可读，回收失败时原项还在。尝试操作项目根、工作树根和元数据，并用平台支持的符号链接或 Windows junction 验证遍历边界。 |
-| Q02 · 保存和外部修改 | 编辑 `repo/sample.txt` 并保存，检查 BOM 和 CRLF。再次编辑后用外部编辑器改动同一个文件，保存应保留草稿并提示磁盘版本变化。模拟写入失败，核对磁盘原内容和草稿。打开二进制文件，检查系统打开入口。分别核对切文件、切范围和关闭窗口的保存、放弃和取消。 |
+| Q02 · 保存和外部修改 | 编辑 `repo/sample.txt` 并保存，检查 BOM 和 CRLF。再次编辑后用外部编辑器改动同一个文件，保存应保留草稿并提示磁盘版本变化。模拟写入失败，核对磁盘原内容和草稿。打开 `large.txt` 和二进制文件，核对前者只读、两者都可通过系统应用打开。分别核对切文件、切范围和关闭窗口的保存、放弃和取消。 |
 | Q03 · 搜索和替换 | 在项目范围查找 `sample.txt`，核对同名路径的打开结果。在扫描万级文件期间取消或切换根，结果只属于当前范围。对 `needle` 预览替换，仅勾选 `repo/sample.txt` 与 `linked/sample.txt`，确认前在外部改动后者。只写入仍有效的勾选文件。核对文件内替换和撤销、未保存草稿保护及 `git diff --cached`。 |
-| Q04 · Markdown 与执行 | 打开 README 并编辑标题和链接，检查大纲跳转、格式插入、有效与失效链接。用预览按钮、右键和键盘打开「查看命令」，逐一取消，并检查没有命令输出。核对首焦在取消，从浮窗把焦点移动到「执行」后激活一次。工作目录应为 `repo`，输出两路文本且退出码为 7。用 `sleep 30` 或 `Start-Sleep -Seconds 30` 验证停止。浮窗等待时改变文档或其所在目录，复核通过后才可执行。 |
-| Q05 · 忽略分类 | 测试 `ignored/proof.txt`，Git 规则报告被忽略的祖先，Docker 规则采用最后的否定匹配。测试 `search-only.txt` 的 `.ignore` 命中及包含忽略项开关。分别修改草稿、测试、保存后重新搜索。为三种格式加入错误模式，确认来源和行号正确。 |
+| Q04 · Markdown 与执行 | 编辑 README 的标题和链接，检查大纲跳转、格式插入、有效与失效链接。核对 `text` 无命令入口，平台支持的围栏与行内代码有入口。用预览按钮、代码块右键菜单和键盘打开「查看命令」后取消，终端启动数均为 0。初始焦点在「取消」，默认 Enter 不执行。移动焦点至「执行」并激活一次，终端启动数为 1，浮窗关闭，工作目录为 `repo`，测试文本显示于终端。另在隔离环境让终端启动失败，核对浮窗的失败反馈。确认期间改动文档或目录，旧目标不得启动，可显示新目标时需再次确认。 |
+| Q05 · 忽略分类 | 测试 `ignored/proof.txt`，Git 规则报告被忽略的祖先，Docker 规则采用最后的否定匹配。测试 `search-only.txt` 的 `.ignore` 命中及包含忽略项开关。核对文件树中 `.hidden`、`search-only.txt` 和 `.hidden-ignored` 仍可浏览，悬浮分别显示隐藏、命中忽略规则和两项状态。分别修改草稿、测试、保存后重新搜索。为三种格式加入错误模式，确认来源和行号正确。 |
 | Q06 · 菜单目标 | 按 FR-015 逐页验证鼠标和键盘。先选中 A，再右键 B，核对菜单和确认窗口引用 B。菜单打开后移除目标或刷新查询，检查过期反馈。检查暂存侧、工作树、完整提交 ID 及危险操作取消。菜单在窗口边角仍可操作。 |
 | Q07 · 原生键盘和读屏 | 在四个目标环境以常规窗口和 800×600 窄窗，测试中英文、深浅主题、Tab 往返、方向键、F6、Shift+F10、菜单键、Esc、输入法和焦点恢复。仅用键盘从打开目录走到编辑、保存、替换、查看命令、执行或取消并返回 Git 审阅。用平台读屏核对菜单项、确认目标和状态。 |
 
-测试记录注明平台、显示后端、目标路径、命令启动次数及每项结果。功能发布前应分别验证 Windows 回收不可用、Windows 子进程停止、macOS 无覆盖移动和两种 Linux 显示后端，不以单平台构建代替这些检查。[交互契约](contracts/desktop-workflows.md) · [成功标准](spec.md#成功标准)
+测试记录注明平台、显示后端、目标路径、终端启动次数及每项结果。功能发布前应分别验证 Windows 回收不可用、macOS 无覆盖移动和两种 Linux 显示后端，不以单平台构建代替这些检查。[交互契约](contracts/desktop-workflows.md) · [成功标准](spec.md#成功标准)
 
 ## 验收记录 · 2026-12-01
 
-以下结果来自隔离项目和工作树夹具。原生桌面场景通过鼠标、键盘及平台无障碍树核对，涉及写入时同时读取实际文件和 Git 索引。
+以下各节是当时的候选记录。应用内双流、退出码和停止的用例针对外部终端改版前的实现，不代表上方现行 Q04 已复验。结果来自隔离项目和工作树夹具。原生桌面场景通过鼠标、键盘及平台无障碍树核对，涉及写入时同时读取实际文件和 Git 索引。
 
 | 场景 | 已核实结果 |
 | --- | --- |
@@ -161,7 +168,7 @@ Windows 10 10.0.19042 上使用 MSVC 14.44 进行锁定构建，原生测试通�
 - Linux X11 和 Wayland 的 AT-SPI 均将禁用项报告为可见的菜单项，同时清除 `Enabled` 和 `Sensitive` 状态。X11 用 `agent-desktop` 确认方向键略过禁用项，点击禁用项后 Git 状态一致。用键盘暂存夹具文件后，重开菜单，核对「暂存文件」转为禁用、「取消暂存文件」转为启用。[菜单补丁](../../../compat/gpui-component/PATCHFOLIO.md) · [AT-SPI 映射补丁](../../../compat/accesskit-atspi-common/PATCHFOLIO.md)
 - macOS 的文件通知测试加入监听就绪标记，等主工作树和关联工作树的两个 FSEvents 流都收到标记，再排空夹具初始化通知并开始精确核对。先前版的同一专项 30 次中通过 2 次，修复后连续 40 次全通过。锁定的 macOS 原生全套测试通过 137 项。[文件通知测试](../../../src/git/repository.rs)
 
-## 当前源码原生复验 · 2026-12-02
+## 候选源码原生复验 · 2026-12-02
 
 Windows x64 和 macOS arm64 从同一份 635 文件的源码归档构建。归档包含构建和打包清单、锁文件、工具链声明、本地兼容补丁、资源、源码和测试，SHA-256 为 `6a3de7f70a9b575fca0a82997140e38ecf045099fa10c34214f34f64efd52332`。两端均使用 Rust 1.100.1，并在登录的原生桌面用隔离 Git 夹具验证调试版程序。界面计时包含自动化开销。
 

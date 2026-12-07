@@ -5,13 +5,13 @@ use crate::ui::conflicts::HistoryAction;
 use crate::ui::context_menu::{self, attach, copy_item, target_item};
 use crate::ui::{
     LatestGitRead,
+    author_avatar::AuthorAvatar,
     diff::{DiffEvent, OpenRangeDiffCommit, RangeDiffView},
     history::{graph, timestamp},
 };
 use gpui_kit::base::Toolbar;
 use gpui_kit::component::{
     Disableable, Selectable,
-    avatar::Avatar,
     input::Input,
     list::ListItem,
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
@@ -637,7 +637,7 @@ impl FolderView {
                             .items_center()
                             .gap_1()
                             .flex_shrink_0()
-                            .child(Avatar::new().xsmall().name(c.author.clone()))
+                            .child(AuthorAvatar::new(c.author.clone(), &c.author_email))
                             .when(!compact, |d| {
                                 d.w(px(100.))
                                     .child(div().min_w_0().truncate().child(c.author.clone()))
@@ -1063,6 +1063,7 @@ mod tests {
                 parents: vec![],
                 subject: String::new(),
                 author: String::new(),
+                author_email: String::new(),
             })
             .collect();
         m.log.done = done;
@@ -1086,6 +1087,7 @@ mod tests {
             parents: vec![],
             subject: String::new(),
             author: String::new(),
+            author_email: String::new(),
         });
         sources[0].log.done = true;
         assert!(first.resume(&sources, 0));

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 已推送的版本标签，例如 v0.1.0
+        description: 要打包的版本标签，例如 v0.1.0
         type: string
         required: true
 
@@ -13,8 +13,11 @@ permissions:
 
 jobs:
   prepare:
-    name: Validate version tag
+    name: Validate release source and prepare the tag
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
@@ -32,11 +35,27 @@ jobs:
           fi
           printf 'tag=%s\nversion=%s\n' "$RELEASE_TAG" "${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Check out the version tag
+      - name: Resolve the release commit
         id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$RELEASE_TAG" <<< "$refs"; then
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq '.sha')
+            tag_exists=true
+          else
+            commit=$GITHUB_SHA
+            tag_exists=false
+          fi
+          printf 'commit=%s\ntag_exists=%s\n' "$commit" "$tag_exists" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          ref: ${{ steps.source.outputs.commit }}
           persist-credentials: false
 
       - name: Check project and installer versions
@@ -57,6 +76,33 @@ jobs:
                   f"版本不一致：标签 v{version}，Cargo.toml {cargo_version}，Packager.toml {packager_version}。"
               )
           PY
+
+      - name: Verify CI and ensure the version tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+          TAG_EXISTS: ${{ steps.source.outputs.tag_exists }}
+        run: |
+          repository="repos/$GITHUB_REPOSITORY"
+          passed=$(gh api --method GET "$repository/actions/workflows/ci.yml/runs" \
+            -f branch=main -f head_sha="$RELEASE_COMMIT" -f status=success \
+            --jq 'any(.workflow_runs[]; .event == "push" or .event == "workflow_dispatch")')
+          if [[ "$passed" != true ]]; then
+            echo "::error::提交 $RELEASE_COMMIT 在 main 上没有通过 CI 的运行。"
+            exit 1
+          fi
+
+          if [[ "$TAG_EXISTS" == false ]] && ! gh api --method POST "$repository/git/refs" \
+            -f ref="refs/tags/$RELEASE_TAG" -f sha="$RELEASE_COMMIT" --silent; then
+            echo '创建标签未成功，检查远端是否已由另一运行创建。'
+          fi
+          tag_commit=$(gh api "$repository/commits/refs/tags/$RELEASE_TAG" --jq '.sha')
+          if [[ "$tag_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "::error::标签 $RELEASE_TAG 指向 $tag_commit，预期为 $RELEASE_COMMIT。"
+            exit 1
+          fi
 
   package:
     name: Package ${{ matrix.platform }}

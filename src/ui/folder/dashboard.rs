@@ -197,11 +197,11 @@ enum Activity<'a> {
 }
 
 impl Activity<'_> {
-    fn time(&self) -> (i64, u32) {
+    fn time(&self) -> (i64, i32) {
         match self {
             Self::Commit(_, c) => (c.timestamp, 0),
             Self::Operation(_, op) => (op.timestamp, 0),
-            Self::Batch(event) => (event.time.timestamp(), event.time.timestamp_subsec_nanos()),
+            Self::Batch(event) => (event.time.as_second(), event.time.subsec_nanosecond()),
         }
     }
 
@@ -223,10 +223,12 @@ impl FolderView {
         self.overview.search.update(cx, |input, cx| {
             input.set_placeholder(message("dashboard_search"), w, cx);
         });
+        self.batch.update_language(w, cx);
     }
 
     pub(in crate::ui) fn show_dashboard(&mut self, cx: &mut Context<Self>) {
         self.dashboard = true;
+        self.files.clear_inline_blame(cx);
         self.stop_history_paging(None);
         let repos: BTreeSet<_> = self
             .members
@@ -1086,11 +1088,11 @@ impl FolderView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let (seconds, nanos) = entry.time();
-        let time = chrono::DateTime::from_timestamp(seconds, nanos)
+        let time = jiff::Timestamp::new(seconds, nanos)
             .map(|value| {
                 value
-                    .with_timezone(&chrono::Local)
-                    .format("%m-%d %H:%M")
+                    .to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%m-%d %H:%M")
                     .to_string()
             })
             .unwrap_or_default();

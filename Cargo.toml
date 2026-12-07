@@ -3,6 +3,7 @@ name = "patchfolio"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+repository = "https://github.com/Webb-L/patchfolio"
 publish = false
 
 [profile.release]
@@ -10,33 +11,28 @@ strip = "symbols"
 
 [dependencies]
 async-channel = "2"
-cap-fs-ext = "=3.4.6"
-cap-std = "=3.4.6"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-dirs = "6"
+cap-fs-ext = "=4.0.3"
+cap-std = "=4.0.3"
+dirs = "7"
 dunce = "1"
-gpui-kit = "=0.11.0"
+gpui-kit = "=0.12.0"
 gpui-pre-reqwest = { version = "=0.12.15", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+jiff = "1.1"
 lsp-types = "=0.97.0"
+notify = "9"
 regex = "1"
 rust-i18n = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-similar = "2.7"
+similar = "3.2"
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
 sys-locale = "0.3"
 tempfile = "3"
-two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 url = "2"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-notify = "9"
-
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-notify = "8"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs"] }
@@ -45,12 +41,12 @@ rustix = { version = "1.1", features = ["fs"] }
 trash = "=5.4.0"
 
 [target.'cfg(windows)'.dependencies]
-base64 = "0.22"
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
-windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+base64 = "0.23"
+windows = { version = "0.101", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
-serde-saphyr = "1"
+serde-saphyr = "2"
 
 [patch.crates-io]
 accesskit_atspi_common = { path = "compat/accesskit-atspi-common" }

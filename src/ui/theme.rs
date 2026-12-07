@@ -17,8 +17,48 @@ pub(super) const OPTIONS: [(&str, ThemePalette); 8] = [
     ("theme_ink", ThemePalette::Ink),
 ];
 
-pub(super) fn swatch(palette: ThemePalette, dark: bool) -> Hsla {
-    rgb(Palette::for_theme(palette).primary[usize::from(dark)]).into()
+pub(super) struct PalettePreview {
+    pub canvas: Hsla,
+    pub sidebar: Hsla,
+    pub foreground: Hsla,
+    pub accent: Hsla,
+    pub selection: Hsla,
+}
+
+pub(super) fn palette_preview(palette: ThemePalette, dark: bool) -> PalettePreview {
+    let palette = Palette::for_theme(palette);
+    let index = usize::from(dark);
+    PalettePreview {
+        canvas: rgb(palette.background[index]).into(),
+        sidebar: rgb(palette.sidebar[index]).into(),
+        foreground: rgb(palette.foreground[index]).into(),
+        accent: rgb(palette.primary[index]).into(),
+        selection: rgb(palette.selected[index]).into(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StatusTone {
+    Success,
+    Danger,
+    Warning,
+}
+
+fn status_rgb(tone: StatusTone, dark: bool) -> (u32, u32, u32) {
+    match (tone, dark) {
+        (StatusTone::Success, false) => (0xe2f5ea, 0x135a3a, 0xa8dec0),
+        (StatusTone::Success, true) => (0x15372c, 0x8de3b3, 0x265e4b),
+        (StatusTone::Danger, false) => (0xfbe8ea, 0x8e2b39, 0xefc0c7),
+        (StatusTone::Danger, true) => (0x442632, 0xffb2bc, 0x6c3d4f),
+        (StatusTone::Warning, false) => (0xfff0d8, 0x754400, 0xedd0a1),
+        (StatusTone::Warning, true) => (0x42311d, 0xffd097, 0x6b4f2e),
+    }
+}
+
+/// Semantic badge/alert colors matching DESIGN.md (`(background, foreground, border)`).
+pub(super) fn status_colors(tone: StatusTone, dark: bool) -> (Hsla, Hsla, Hsla) {
+    let (bg, fg, border) = status_rgb(tone, dark);
+    (rgb(bg).into(), rgb(fg).into(), rgb(border).into())
 }
 
 const IGNORED_FILE_FOREGROUND: [u32; 2] = [0x4d355a, 0xd8c5e6];
@@ -303,7 +343,7 @@ impl Palette {
 mod tests {
     use super::{
         HIDDEN_FILE_OPACITY, HIDDEN_IGNORED_FILE_OPACITY, IGNORED_FILE_FOREGROUND,
-        IGNORED_FILE_OPACITY, OPTIONS, Palette,
+        IGNORED_FILE_OPACITY, OPTIONS, Palette, StatusTone, status_rgb,
     };
 
     fn channels(color: u32) -> [f64; 3] {
@@ -370,6 +410,19 @@ mod tests {
                     let ratio = (background.max(blended) + 0.05) / (background.min(blended) + 0.05);
                     assert!(ratio >= 3.0, "{name}, mode {mode}: {ratio:.2}:1");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn status_colors_meet_text_contrast_ratio() {
+        for tone in [StatusTone::Success, StatusTone::Danger, StatusTone::Warning] {
+            for dark in [false, true] {
+                let (bg, fg, _) = status_rgb(tone, dark);
+                let l1 = luminance(channels(bg));
+                let l2 = luminance(channels(fg));
+                let ratio = (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05);
+                assert!(ratio >= 4.5, "{tone:?} dark={dark}: {ratio:.2}:1");
             }
         }
     }

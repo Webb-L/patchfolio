@@ -36,8 +36,8 @@ FR-002、FR-003 从主窗口的「审阅版本」进入，在隔离 X11 会话�
 
 ## GitHub Release 草稿
 
-1. 确认要打包的提交包含源码、锁文件和打包资源，并且 `Cargo.toml`、`Cargo.lock`、`Packager.toml` 的项目版本一致。创建并推送对应的版本标签，例如 `v0.1.0`。
-2. 在 GitHub 的 **Actions → Package Release → Run workflow** 中选择默认分支，输入已推送的标签。工作流从同一标签为三个平台打包。
+1. 确认要打包的提交包含源码、锁文件和打包资源，并且 `Cargo.toml`、`Cargo.lock`、`Packager.toml` 的项目版本一致。等待该提交在 `main` 上通过 CI。
+2. 在 GitHub 的 **Actions → Package Release → Run workflow** 中选择 `main`，输入版本标签，例如 `v0.1.0`。工作流校验现有标签指向的提交后复用。标签缺失时，工作流校验触发时的 `main` 提交，再自动创建标签。五个构建目标使用同一个已校验的提交。
 3. 五个构建目标都成功后，在 **Releases** 中核对同标签的草稿、自动生成的说明和下表的十七个附件。上传中断可重跑同一标签补齐附件。公开发布前完成原生安装验收、正式签名和 macOS 公证，再从草稿执行发布。
 
 | 平台 | Release 附件 |

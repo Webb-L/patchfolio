@@ -16,6 +16,7 @@ use crate::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Delete, clear_button, input_style},
+    styled::input_focus_ring,
     v_flex,
 };
 
@@ -732,10 +733,6 @@ impl RenderOnce for DatePicker {
                                 this.border_1().border_color(cx.theme().ring)
                             })
                     })
-                    .when(
-                        is_focused && self.appearance && !self.disabled && self.focus_ring_enabled,
-                        |this| this.focus_ring_style(window, cx),
-                    )
                     .input_text_size(self.size)
                     .input_size(self.size)
                     .when(!state.open && !self.disabled, |this| {
@@ -782,6 +779,14 @@ impl RenderOnce for DatePicker {
                                     )
                                 })
                             }),
+                    )
+                    .when(
+                        is_focused
+                            && self.appearance
+                            && !self.disabled
+                            && self.focus_ring_enabled
+                            && cx.theme().focus_ring,
+                        |this| input_focus_ring(this, window, cx.theme().ring),
                     ),
             )
             .when(state.open, |this| {

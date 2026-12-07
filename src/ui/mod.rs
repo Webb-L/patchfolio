@@ -1,14 +1,18 @@
+mod author_avatar;
 mod changes;
 mod conflicts;
 mod context_menu;
+mod credentials;
 mod diff;
 mod folder;
 mod history;
 mod icons;
 mod organization;
+mod project_window;
 mod release_notifications;
 mod repository_actions;
 mod session;
+mod settings;
 mod theme;
 mod workspace;
 
@@ -18,12 +22,10 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon, IconName, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
         empty::Empty as EmptyState,
-        group_box::GroupBox,
         h_flex,
         input::{Editor, EditorState},
         label::Label,
         menu::{DropdownMenu, PopupMenuItem},
-        radio::{Radio, RadioGroup},
         scroll::ScrollableElement,
         spinner::Spinner,
         status_bar::StatusBar,
@@ -50,6 +52,7 @@ use crate::{
     git::GitError,
     storage::{AppSettings, Appearance, Language, RecentFolder, RecentFolders},
 };
+use project_window::RepositoryDestination;
 use workspace::Entry;
 
 actions!(patchfolio, [QuickOpenFiles, SearchWorkspaceFiles]);
@@ -236,13 +239,13 @@ enum Page {
     Organization,
     Operations,
     Settings,
-    About,
 }
 
 enum Failure {
     Settings(&'static str, io::Error),
     RecentFolders(&'static str, io::Error),
     Picker(String),
+    ProjectWindow(String),
     Open(PathBuf, GitError),
 }
 
@@ -253,6 +256,9 @@ impl Failure {
                 format!("{}\n{error}", message(key))
             }
             Self::Picker(detail) => format!("{}\n{detail}", message("picker_failed")),
+            Self::ProjectWindow(detail) => {
+                format!("{}\n{detail}", message("project_window_failed"))
+            }
             Self::Open(path, error) => {
                 let title = t!("open_failed", path = path.display());
                 let detail = match error {
@@ -297,46 +303,63 @@ struct Workspace {
     refresh: RefreshQueue,
     batch_activity: Entity<folder::BatchActivity>,
     page: Page,
-    settings: AppSettings,
+    settings: Entity<AppSettings>,
     session_save: Option<Task<()>>,
+    saved_session: Option<(
+        crate::storage::SessionProject,
+        crate::storage::SessionLayout,
+        bool,
+    )>,
     missing_project: Option<PathBuf>,
     release_notice: Option<release_notifications::ReleaseNotice>,
     release_notice_focus: FocusHandle,
-    recent_folders: RecentFolders,
+    recent_folders: Entity<RecentFolders>,
     busy: bool,
     picking: bool,
     folder: Option<Entity<folder::FolderView>>,
     workspace_open: bool,
     failure: Option<Failure>,
     open_focus: FocusHandle,
+    credentials_focus: FocusHandle,
     settings_focus: FocusHandle,
-    about_focus: FocusHandle,
     back_focus: FocusHandle,
 }
 
 impl Workspace {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let loaded = AppSettings::path().and_then(|p| AppSettings::load(&p));
-        let (settings, failure) = match loaded {
-            Ok(settings) => (settings, None),
-            Err(error) => (
-                AppSettings::default(),
-                Some(Failure::Settings("load_failed", error)),
-            ),
-        };
-        let (recent_folders, recent_failure) =
-            match RecentFolders::path().and_then(|path| RecentFolders::load(&path)) {
-                Ok(folders) => (folders, None),
-                Err(error) => (
-                    RecentFolders::default(),
-                    Some(Failure::RecentFolders("recent_folders_load_failed", error)),
-                ),
-            };
-        Self::apply_language(settings.language_preference);
-        theme::apply(settings.appearance, settings.theme_palette, window, cx);
+    fn new(
+        settings: Entity<AppSettings>,
+        recent_folders: Entity<RecentFolders>,
+        failure: Option<Failure>,
+        target: Option<RecentFolder>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial = settings.read(cx);
+        let mut language = initial.language_preference;
+        let mut theme = (initial.appearance, initial.theme_palette);
+        theme::apply(theme.0, theme.1, window, cx);
+        cx.observe_in(&settings, window, move |this, settings, w, cx| {
+            let settings = settings.read(cx);
+            let next_language = settings.language_preference;
+            let next_theme = (settings.appearance, settings.theme_palette);
+            if language != next_language {
+                language = next_language;
+                if let Some(folder) = &this.folder {
+                    folder.update(cx, |folder, cx| folder.update_dashboard_language(w, cx));
+                }
+            }
+            if theme != next_theme {
+                theme = next_theme;
+                theme::apply(theme.0, theme.1, w, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&recent_folders, |_, _, cx| cx.notify()).detach();
         cx.observe_window_appearance(window, |this, window, cx| {
-            if this.settings.appearance == Appearance::System {
-                theme::apply(Appearance::System, this.settings.theme_palette, window, cx);
+            let settings = this.settings.read(cx);
+            if settings.appearance == Appearance::System {
+                theme::apply(Appearance::System, settings.theme_palette, window, cx);
             }
         })
         .detach();
@@ -388,11 +411,19 @@ impl Workspace {
         .detach();
         let open_focus = cx.focus_handle();
         window.focus(&open_focus, cx);
+        if target.is_none() {
+            Self::start_release_check(window, cx);
+        }
         cx.spawn_in(window, async move |view, cx| {
-            let _ = view.update_in(cx, |this, w, cx| this.restore_last_session(w, cx));
+            let _ = view.update_in(cx, |this, w, cx| {
+                if let Some(target) = target {
+                    this.open_recent_here(&target, w, cx);
+                } else {
+                    this.restore_last_session(w, cx);
+                }
+            });
         })
         .detach();
-        Self::start_release_check(window, cx);
         Self {
             actions: None,
             actions_focus: cx.focus_handle(),
@@ -405,11 +436,12 @@ impl Workspace {
             created: None,
             settings,
             session_save: None,
+            saved_session: None,
             missing_project: None,
             release_notice: None,
             release_notice_focus: cx.focus_handle(),
             recent_folders,
-            failure: failure.or(recent_failure),
+            failure,
             refresh,
             batch_activity: cx.new(|_| folder::BatchActivity::default()),
             busy: false,
@@ -418,33 +450,64 @@ impl Workspace {
             workspace_open: false,
             page: Page::Workspace,
             open_focus,
+            credentials_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
-            about_focus: cx.focus_handle(),
             back_focus: cx.focus_handle(),
         }
+    }
+
+    pub(super) fn update_ssh_identity(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let mut next = self.settings.read(cx).clone();
+        next.ssh_identity = path.map(PathBuf::into_os_string);
+        self.change_settings(next, cx);
+    }
+
+    fn open_credentials(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let mut workspace_roots = Vec::new();
+        let mut seen_repos = std::collections::HashSet::new();
+        let mut cwd = None;
+        if let Some(folder) = self.active_folder() {
+            let view = folder.read(cx);
+            cwd = Some(view.root().to_path_buf());
+            if let Some(active) = view.action_target()
+                && seen_repos.insert(active.common_git_dir.clone())
+            {
+                workspace_roots.push(active.root_path);
+            }
+            for (tree, _) in view.targets() {
+                if workspace_roots.len() >= 64 {
+                    break;
+                }
+                if seen_repos.insert(tree.common_git_dir.clone()) {
+                    workspace_roots.push(tree.root_path.clone());
+                }
+            }
+        }
+        credentials::open_credentials_dialog(
+            credentials::CredentialsDialogOptions {
+                cwd,
+                workspace_roots,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
     }
 
     fn apply_language(language: Language) {
         component::set_locale(language.resolve(sys_locale::get_locale().as_deref()));
     }
 
-    fn change_settings(&mut self, next: AppSettings, window: &mut Window, cx: &mut Context<Self>) {
+    fn change_settings(&mut self, next: AppSettings, cx: &mut Context<Self>) {
         match AppSettings::path().and_then(|path| next.save(&path)) {
             Ok(()) => {
-                if next.language_preference != self.settings.language_preference {
+                if next.language_preference != self.settings.read(cx).language_preference {
                     Self::apply_language(next.language_preference);
-                    if let Some(folder) = &self.folder {
-                        folder.update(cx, |folder, cx| {
-                            folder.update_dashboard_language(window, cx)
-                        });
-                    }
                 }
-                if next.appearance != self.settings.appearance
-                    || next.theme_palette != self.settings.theme_palette
-                {
-                    theme::apply(next.appearance, next.theme_palette, window, cx);
-                }
-                self.settings = next;
+                self.settings.update(cx, |settings, cx| {
+                    *settings = next;
+                    cx.notify();
+                });
                 if matches!(self.failure, Some(Failure::Settings(..))) {
                     self.failure = None;
                 }
@@ -471,11 +534,9 @@ impl Workspace {
             view.update(cx, |view, cx| view.cancel_bundle_reads(cx));
         }
         let focus = match (self.page, page) {
-            (Page::About, Page::Settings) => &self.about_focus,
             (
                 _,
                 Page::Settings
-                | Page::About
                 | Page::RepositoryActions
                 | Page::ActionTarget
                 | Page::Operations
@@ -536,7 +597,6 @@ impl Workspace {
                     w.focus(&focus, cx);
                 }
             }
-            Page::About => self.show(Page::Settings, w, cx),
             _ => self.show(Page::Workspace, w, cx),
         }
     }
@@ -601,10 +661,14 @@ impl Workspace {
                 this.busy = false;
                 this.picking = false;
                 match result {
-                    Ok(Some(paths)) if search && !paths.is_empty() => {
-                        this.search_folder(paths[0].clone(), window, cx)
+                    Ok(Some(paths)) if search && !paths.is_empty() => this.open_recent(
+                        &RecentFolder::Workspace(paths[0].clone().into()),
+                        window,
+                        cx,
+                    ),
+                    Ok(Some(paths)) if !paths.is_empty() => {
+                        this.open(paths[0].clone(), RepositoryDestination::Add, window, cx)
                     }
-                    Ok(Some(paths)) if !paths.is_empty() => this.open(paths[0].clone(), window, cx),
                     Err(error) => this.failure = Some(Failure::Picker(error)),
                     _ => (),
                 }
@@ -614,36 +678,48 @@ impl Workspace {
         .detach();
     }
 
-    fn remember_folder(&mut self, folder: RecentFolder) {
-        if self.recent_folders.remember(folder)
-            && let Err(error) =
-                RecentFolders::path().and_then(|path| self.recent_folders.save(&path))
-        {
+    fn remember_folder(&mut self, folder: RecentFolder, cx: &mut Context<Self>) {
+        if let Err(error) = self.recent_folders.update(cx, |recent, cx| {
+            if recent.remember(folder) {
+                cx.notify();
+                RecentFolders::path().and_then(|path| recent.save(&path))?;
+            }
+            Ok::<_, io::Error>(())
+        }) {
             self.failure = Some(Failure::RecentFolders("recent_folders_save_failed", error));
         }
     }
 
-    fn open_recent(&mut self, folder: &RecentFolder, w: &mut Window, cx: &mut Context<Self>) {
-        if (!self.workspace_open || matches!(folder, RecentFolder::Workspace(_)))
-            && let Some(project) = self
-                .settings
-                .session
-                .projects
-                .iter()
-                .find(|project| Path::new(&project.path) == folder.path())
-                .cloned()
+    fn open_recent_here(&mut self, folder: &RecentFolder, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self
+            .settings
+            .read(cx)
+            .session
+            .projects
+            .iter()
+            .find(|project| {
+                Path::new(&project.path) == folder.path()
+                    && project.recursive == matches!(folder, RecentFolder::Workspace(_))
+            })
+            .cloned()
         {
             self.restore_project(project, w, cx);
             return;
         }
         match folder {
-            RecentFolder::Repository(path) => self.open(path.into(), w, cx),
+            RecentFolder::Repository(path) => {
+                self.open(path.into(), RepositoryDestination::Replace, w, cx);
+            }
             RecentFolder::Workspace(path) => self.search_folder(path.into(), w, cx),
         }
     }
 
     fn forget_recent(&mut self, project: &Path, w: &mut Window, cx: &mut Context<Self>) {
-        match RecentFolders::path().and_then(|path| self.recent_folders.forget(project, &path)) {
+        match self.recent_folders.update(cx, |recent, cx| {
+            RecentFolders::path().and_then(|path| recent.forget(project, &path))?;
+            cx.notify();
+            Ok::<_, io::Error>(())
+        }) {
             Ok(()) => {
                 if !self.workspace_open
                     && self
@@ -653,7 +729,7 @@ impl Workspace {
                 {
                     self.folder = None;
                 }
-                let mut next = self.settings.clone();
+                let mut next = self.settings.read(cx).clone();
                 next.session
                     .projects
                     .retain(|item| Path::new(&item.path) != project);
@@ -665,8 +741,8 @@ impl Workspace {
                 {
                     next.session.active_project = None;
                 }
-                if next.session != self.settings.session {
-                    self.change_settings(next, w, cx);
+                if next.session != self.settings.read(cx).session {
+                    self.change_settings(next, cx);
                 }
                 if matches!(
                     self.failure,
@@ -683,13 +759,19 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(
+        &mut self,
+        path: PathBuf,
+        destination: RepositoryDestination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
         if self.guard_folder_navigation(window, cx, {
             let path = path.clone();
-            move |this, w, cx| this.open(path, w, cx)
+            move |this, w, cx| this.open(path, destination, w, cx)
         }) {
             return;
         }
@@ -719,7 +801,9 @@ impl Workspace {
                 this.busy = false;
                 match result {
                     Ok((tree, entry, recovery)) => {
-                        if this.open_in_workspace(tree.clone(), entry, w, cx) && recovery {
+                        if this.open_in_workspace(tree.clone(), entry, destination, w, cx)
+                            && recovery
+                        {
                             this.open_operations(&conflicts::OpenOperations::new(tree), w, cx);
                         }
                     }
@@ -845,7 +929,7 @@ impl Workspace {
                     .map(|folder| folder.read(cx).location());
                 let width = (window.viewport_size().width - px(36.)).min(px(500.));
                 menu = menu.label(message("recent_folders"));
-                for folder in view.recent_folders.iter() {
+                for folder in view.recent_folders.read(cx).iter() {
                     let selected = active.as_ref() == Some(folder);
                     let label = dunce::simplified(folder.path()).display().to_string();
                     let folder = folder.clone();
@@ -1019,7 +1103,7 @@ impl Workspace {
                         }),
                 );
         } else {
-            bar = if self.recent_folders.iter().next().is_some() {
+            bar = if self.recent_folders.read(cx).iter().next().is_some() {
                 bar.child(self.folder_switcher(None, compact, cx))
             } else {
                 bar.child(
@@ -1031,6 +1115,12 @@ impl Workspace {
             };
             bar = bar.child(div().flex_1());
         }
+        let session_accounts = crate::git::credentials::session_account_count();
+        let cred_label: SharedString = if session_accounts > 0 {
+            format!("{} ({session_accounts})", message("credentials_title")).into()
+        } else {
+            message("credentials_title")
+        };
         bar.child(
             Button::new("repository-actions")
                 .ghost()
@@ -1041,6 +1131,17 @@ impl Workspace {
                 .track_focus(&self.actions_focus)
                 .disabled(self.busy)
                 .on_click(cx.listener(|this, _, w, cx| this.manage_repository(w, cx))),
+        )
+        .child(
+            Button::new("remote-credentials")
+                .ghost()
+                .icon(gpui_kit::assets::IconName::KeyRound)
+                .when(!compact_actions, |b| b.label(cred_label.clone()))
+                .accessibility_label(cred_label.clone())
+                .tooltip(cred_label)
+                .track_focus(&self.credentials_focus)
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, _, w, cx| this.open_credentials(w, cx))),
         )
         .child(
             Button::new("settings")
@@ -1054,138 +1155,15 @@ impl Workspace {
         )
     }
 
-    fn settings_view(&self, short_window: bool, cx: &Context<Self>) -> impl IntoElement {
-        let language_options = [
-            ("system", Language::System),
-            ("chinese", Language::Chinese),
-            ("english", Language::English),
-        ];
-        let appearance_options = [
-            ("system", Appearance::System),
-            ("light", Appearance::Light),
-            ("dark", Appearance::Dark),
-        ];
-        div()
-            .id("settings-page")
-            .flex_1()
-            .min_h_0()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .when(short_window, |page| page.gap_2().py_2())
-            .child(heading("settings-title", "settings"))
-            .child(self.setting_menu(
-                "language",
-                language_options,
-                cx,
-                |settings| settings.language_preference,
-                |settings, language| settings.language_preference = language,
-                |radio, label, _| radio.label(label),
-            ))
-            .child(self.setting_menu(
-                "appearance",
-                appearance_options,
-                cx,
-                |settings| settings.appearance,
-                |settings, appearance| settings.appearance = appearance,
-                |radio, label, _| radio.label(label),
-            ))
-            .child(self.setting_menu(
-                "theme_palette",
-                theme::OPTIONS,
-                cx,
-                |settings| settings.theme_palette,
-                |settings, palette| settings.theme_palette = palette,
-                |radio, label, palette| {
-                    radio.accessibility_label(label.clone()).child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(Label::new(label))
-                            .child(
-                                div()
-                                    .size(px(12.))
-                                    .rounded_sm()
-                                    .bg(theme::swatch(palette, cx.theme().mode.is_dark())),
-                            ),
-                    )
-                },
-            ))
-            .child(
-                h_flex().child(
-                    Button::new("open-about")
-                        .outline()
-                        .icon(IconName::Info)
-                        .label(message("about_patchfolio"))
-                        .track_focus(&self.about_focus)
-                        .on_click(cx.listener(|this, _, w, cx| this.show(Page::About, w, cx))),
-                ),
-            )
-            .overflow_y_scrollbar()
-    }
-
-    fn about_view(&self, cx: &Context<Self>) -> impl IntoElement {
-        let version = t!("about_version", version = env!("CARGO_PKG_VERSION")).into_owned();
-        div()
-            .id("about-page")
-            .flex_1()
-            .min_h_0()
-            .p_4()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(440.))
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_3()
-                            .child(img(icons::APP_ICON_PATH).size(px(40.)).flex_shrink_0())
-                            .child(
-                                div()
-                                    .child(heading("about-title", "about_patchfolio"))
-                                    .child(
-                                        Label::new(version).text_color(cx.theme().muted_foreground),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .pt_3()
-                            .gap_3()
-                            .child(Label::new(message("about_license")))
-                            .child(Label::new(env!("CARGO_PKG_LICENSE"))),
-                    )
-                    .when_some(
-                        crate::release_notifications::releases_page(),
-                        |page, url| {
-                            page.child(
-                                h_flex().child(
-                                    Button::new("about-releases")
-                                        .outline()
-                                        .label(message("about_releases"))
-                                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                                ),
-                            )
-                        },
-                    ),
-            )
-            .overflow_y_scrollbar()
-    }
-
     fn recent_projects(&self, cx: &Context<Self>) -> impl IntoElement {
+        let recent = self.recent_folders.read(cx);
         div()
             .flex()
             .flex_col()
             .w_full()
             .border_t_1()
             .border_color(cx.theme().border)
-            .children(self.recent_folders.iter().enumerate().map(|(i, folder)| {
+            .children(recent.iter().enumerate().map(|(i, folder)| {
                 let project = folder.path().to_owned();
                 let path = dunce::simplified(&project);
                 let name = path
@@ -1251,6 +1229,7 @@ impl Workspace {
                                 !workspace.busy
                                     && workspace
                                         .recent_folders
+                                        .read(cx)
                                         .iter()
                                         .any(|entry| entry.path() == menu_path)
                             });
@@ -1264,6 +1243,7 @@ impl Workspace {
                                     if workspace.busy
                                         || !workspace
                                             .recent_folders
+                                            .read(cx)
                                             .iter()
                                             .any(|entry| entry.path() == open.path())
                                     {
@@ -1285,6 +1265,7 @@ impl Workspace {
                                     if workspace.busy
                                         || !workspace
                                             .recent_folders
+                                            .read(cx)
                                             .iter()
                                             .any(|entry| entry.path() == remove)
                                     {
@@ -1316,7 +1297,7 @@ impl Workspace {
         if let Some(folder) = self.active_folder() {
             return folder.clone().into_any_element();
         }
-        let has_projects = self.recent_folders.iter().next().is_some();
+        let has_projects = self.recent_folders.read(cx).iter().next().is_some();
         div()
             .id("welcome-page")
             .flex_1()
@@ -1369,63 +1350,6 @@ impl Workspace {
             .overflow_y_scrollbar()
             .into_any_element()
     }
-    fn setting_menu<T: Copy + PartialEq + 'static, const N: usize>(
-        &self,
-        key: &'static str,
-        options: [(&'static str, T); N],
-        cx: &Context<Workspace>,
-        selected: fn(&AppSettings) -> T,
-        apply: fn(&mut AppSettings, T),
-        decorate: impl Fn(Radio, SharedString, T) -> Radio,
-    ) -> Stateful<Div> {
-        let label = message(key);
-        let current = selected(&self.settings);
-        let controls =
-            RadioGroup::horizontal("options")
-                .selected_index(options.iter().position(|(_, value)| *value == current))
-                .children(options.map(|(key, value)| {
-                    decorate(Radio::new(key).min_h(px(32.)), message(key), value)
-                }))
-                .on_change(cx.listener(move |this, index: &usize, w, cx| {
-                    if let Some((_, value)) = options.get(*index) {
-                        let mut settings = this.settings.clone();
-                        apply(&mut settings, *value);
-                        this.change_settings(settings, w, cx);
-                    }
-                }));
-        let group = div()
-            .id(key)
-            .role(Role::Group)
-            .aria_label(label.clone())
-            .child(
-                GroupBox::new()
-                    .gap_2()
-                    .title(Label::new(label).font_weight(FontWeight::MEDIUM))
-                    .child(controls),
-            );
-        let owner = cx.weak_entity();
-        context_menu::attach(group, move |mut menu, _, cx| {
-            let Some(workspace) = owner.upgrade() else {
-                return menu;
-            };
-            let current = selected(&workspace.read(cx).settings);
-            for (label, value) in options {
-                let owner = owner.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(message(label))
-                        .checked(value == current)
-                        .on_click(move |_, w, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                let mut settings = this.settings.clone();
-                                apply(&mut settings, value);
-                                this.change_settings(settings, w, cx);
-                            });
-                        }),
-                );
-            }
-            menu
-        })
-    }
 }
 
 impl Render for Workspace {
@@ -1455,14 +1379,12 @@ impl Render for Workspace {
             (Page::Workspace, None) if self.active_folder().is_some() => self
                 .active_folder()
                 .map(|folder| folder.update(cx, |view, cx| view.status(window, cx))),
-            (Page::Workspace | Page::Settings | Page::About | Page::ActionTarget, feedback) => {
-                Some(
-                    feedback
-                        .unwrap_or_else(|| panel_feedback(None, None))
-                        .px_3()
-                        .into_any_element(),
-                )
-            }
+            (Page::Workspace | Page::Settings | Page::ActionTarget, feedback) => Some(
+                feedback
+                    .unwrap_or_else(|| panel_feedback(None, None))
+                    .px_3()
+                    .into_any_element(),
+            ),
             (_, feedback) => feedback.map(|bar| bar.px_3().into_any_element()),
         };
         let release_notice = self.release_notice(cx);
@@ -1529,10 +1451,7 @@ impl Render for Workspace {
                     .clone()
                     .expect("repository form")
                     .into_any_element(),
-                Page::Settings => self
-                    .settings_view(window.viewport_size().height < px(480.), cx)
-                    .into_any_element(),
-                Page::About => self.about_view(cx).into_any_element(),
+                Page::Settings => self.settings_view(width, cx).into_any_element(),
                 Page::Operations => self
                     .operations
                     .clone()
@@ -1569,41 +1488,33 @@ pub fn run() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(480.), px(360.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Patchfolio".into()),
-                ..TitleBar::title_bar_options()
-            }),
-            app_id: Some("patchfolio".into()),
-            // Install the Mac accessibility adapter before the window first becomes key.
-            #[cfg(target_os = "macos")]
-            show: false,
-            ..TitleBar::window_options()
-        };
-        let opened = open_window(options, cx, |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(window, cx));
-            let view = workspace.downgrade();
-            window.on_window_should_close(cx, move |w, cx| {
-                view.update(cx, |this, cx| {
-                    if this.guard_folder_navigation(w, cx, |this, w, cx| {
-                        this.save_session(cx);
-                        w.remove_window();
-                    }) {
-                        return false;
-                    }
-                    this.save_session(cx);
-                    true
-                })
-                .unwrap_or(true)
-            });
-            workspace
-        });
-        #[cfg(target_os = "macos")]
-        let opened = opened
-            .and_then(|(handle, _)| handle.update(cx, |_, window, _| window.activate_window()));
+        let (settings, failure) =
+            match AppSettings::path().and_then(|path| AppSettings::load(&path)) {
+                Ok(settings) => (settings, None),
+                Err(error) => (
+                    AppSettings::default(),
+                    Some(Failure::Settings("load_failed", error)),
+                ),
+            };
+        let (recent, recent_failure) =
+            match RecentFolders::path().and_then(|path| RecentFolders::load(&path)) {
+                Ok(folders) => (folders, None),
+                Err(error) => (
+                    RecentFolders::default(),
+                    Some(Failure::RecentFolders("recent_folders_load_failed", error)),
+                ),
+            };
+        Workspace::apply_language(settings.language_preference);
+        crate::git::credentials::set_ssh_identity(settings.ssh_identity.clone().map(PathBuf::from));
+        let settings = cx.new(|_| settings);
+        let recent = cx.new(|_| recent);
+        let opened = project_window::open_workspace_window(
+            cx,
+            settings,
+            recent,
+            failure.or(recent_failure),
+            None,
+        );
         if let Err(error) = opened {
             eprintln!("Patchfolio: {error:#}");
             std::process::exit(1);
