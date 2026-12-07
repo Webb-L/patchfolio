@@ -9,8 +9,8 @@ use super::image::{decode_image, probe_image};
 use super::path::{FileIdentity, FileScope, open_file, open_regular_file, stale};
 use super::platform::{Stage, create_file, rename};
 
-const MAX_EDITOR_BYTES: usize = 1024 * 1024;
-const MAX_EDITOR_LINES: usize = 8_000;
+pub(crate) const MAX_EDITOR_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_EDITOR_LINES: usize = 8_000;
 const MAX_EDITOR_LINE_BYTES: usize = 16 * 1024;
 const EXCERPT_BYTES: usize = 8 * 1024;
 
@@ -155,7 +155,7 @@ impl TextDocument {
         }
     }
 
-    fn encode(&self, edited: &str) -> Vec<u8> {
+    pub(crate) fn encode(&self, edited: &str) -> Vec<u8> {
         let crlf = self
             .endings
             .iter()

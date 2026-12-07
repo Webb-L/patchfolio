@@ -418,6 +418,17 @@ impl crate::input::InputExtras for super::EditorExtras {
         self.line_decorations.has_gutter_icons()
     }
 
+    fn line_end_annotation(&self, revision: u64) -> Option<(usize, &SharedString)> {
+        self.line_end_annotation
+            .as_ref()
+            .filter(|(at_revision, _, _)| *at_revision == revision)
+            .map(|(_, row, text)| (*row, text))
+    }
+
+    fn line_end_annotation_leading(&self) -> Option<&std::rc::Rc<dyn Fn() -> gpui::AnyElement>> {
+        self.line_end_annotation_leading.as_ref()
+    }
+
     fn spacer_provider(&self) -> Option<std::rc::Rc<dyn super::SpacerProvider>> {
         self.spacer_provider.clone()
     }

@@ -6,4 +6,6 @@ Patchfolio opts into estimated block heights for Markdown previews. The scrollab
 
 TextView can use a caller-owned focus handle so a preview can receive keyboard shortcuts as soon as its mode is activated.
 
+EditorState can show a read-only annotation at the end of the caret's logical line without inserting it into the buffer. Patchfolio uses it for inline Git blame.
+
 The macOS accessibility forwarders keep VoiceOver focused on the active control when keyboard focus moves. The 0.12.0 release exports `A11yDisabledExt` for component menu items.

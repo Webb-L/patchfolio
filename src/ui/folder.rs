@@ -904,6 +904,7 @@ impl FolderView {
         .detach();
     }
     pub(super) fn refresh_changed(&mut self, batch: &RefreshBatch, cx: &mut Context<Self>) {
+        self.refresh_inline_blame_after_git(batch, cx);
         let mut dashboard_repos = BTreeSet::new();
         for i in 0..self.members.len() {
             let m = &self.members[i];

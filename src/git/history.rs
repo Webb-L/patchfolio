@@ -7,7 +7,7 @@ mod search;
 pub use search::{PathPreview, PathSearchResult, preview_path, search_paths};
 
 use super::repository::{Worktree, git_string};
-use super::{GitError, Mode, execute, stream};
+use super::{GitError, Mode, execute, input_file, stream, stream_with_mode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -21,7 +21,7 @@ use std::sync::{
 };
 use std::{thread, time::Duration};
 
-const COMMIT_FIELDS: &str = "%H%x00%P%x00%at%x00%an%x00%s";
+const COMMIT_FIELDS: &str = "%H%x00%P%x00%at%x00%an%x00%ae%x00%s";
 const PAGE_ORDER: &str = "--author-date-order";
 pub(crate) const ACTIVITY_LIMIT: usize = 12;
 
@@ -84,6 +84,7 @@ pub struct Commit {
     pub parents: Vec<String>,
     pub subject: String,
     pub author: String,
+    pub author_email: String,
     /// Author time in Unix seconds.
     pub timestamp: i64,
 }
@@ -351,7 +352,7 @@ impl HistoryQuery {
         query.walk(
             ACTIVITY_LIMIT,
             None,
-            "%H%x00%P%x00%ct%x00%an%x00%s",
+            "%H%x00%P%x00%ct%x00%an%x00%ae%x00%s",
             &[format!("--max-count={ACTIVITY_LIMIT}")],
             cancel,
             |page| commits.extend(page.commits),
@@ -702,7 +703,7 @@ fn read_fields(reader: &mut dyn BufRead, fields: &mut [Vec<u8>]) -> io::Result<b
 
 fn read_commits(
     reader: &mut dyn BufRead,
-    fields: &mut [Vec<u8>; 5],
+    fields: &mut [Vec<u8>; 6],
     limit: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<Commit>, GitError> {
@@ -715,8 +716,8 @@ fn read_commits(
     Ok(commits)
 }
 
-fn decode_commit(fields: &[Vec<u8>; 5]) -> io::Result<Commit> {
-    let [id, parents, timestamp, author, subject] = fields;
+fn decode_commit(fields: &[Vec<u8>; 6]) -> io::Result<Commit> {
+    let [id, parents, timestamp, author, email, subject] = fields;
     let parents = parents
         .split(|&b| b == b' ')
         .filter(|s| !s.is_empty())
@@ -727,6 +728,7 @@ fn decode_commit(fields: &[Vec<u8>; 5]) -> io::Result<Commit> {
         parents,
         subject: String::from_utf8_lossy(subject).into_owned(),
         author: String::from_utf8_lossy(author).into_owned(),
+        author_email: String::from_utf8_lossy(email).into_owned(),
         timestamp: number(timestamp)?,
     })
 }
@@ -744,23 +746,24 @@ pub fn commit_detail(
     cancel: &AtomicBool,
 ) -> Result<CommitDetail, GitError> {
     check_id(commit_id)?;
-    let format = format!("--format=tformat:{COMMIT_FIELDS}%x00%ae%x00%B");
+    let format = format!("--format=tformat:{COMMIT_FIELDS}%x00%B");
     let mut args = log_args("show", &format);
     args.extend([commit_id, "--"].map(OsStr::new));
     let bytes = execute(&tree.root_path, &args, Mode::BackgroundRead(cancel), |_| {})?.checked()?;
     let mut reader = bytes.as_slice();
-    let mut fields: [Vec<u8>; 5] = Default::default();
-    let mut extra: [Vec<u8>; 2] = Default::default();
+    let mut fields: [Vec<u8>; 6] = Default::default();
+    let mut extra = [Vec::new()];
     if !read_fields(&mut reader, &mut fields)?
         || !read_fields(&mut reader, &mut extra)?
         || !reader.is_empty()
     {
         return Err(invalid("expected one commit detail record").into());
     }
-    let [email, message] = extra;
+    let [message] = extra;
+    let commit = decode_commit(&fields)?;
     Ok(CommitDetail {
-        commit: decode_commit(&fields)?,
-        email: String::from_utf8_lossy(&email).into_owned(),
+        email: commit.author_email.clone(),
+        commit,
         message: String::from_utf8_lossy(&message).into_owned(),
     })
 }
@@ -769,6 +772,7 @@ pub fn commit_detail(
 pub struct BlameLine {
     pub commit_id: String,
     pub author: String,
+    pub author_email: String,
     pub timestamp: i64,
     pub line_number: usize,
     pub original_line: usize,
@@ -784,18 +788,95 @@ pub fn blame(
 ) -> Result<Vec<BlameLine>, GitError> {
     check_id(commit_id)?;
     check_path(path)?;
-    let args = [
-        "blame".as_ref(),
-        "--no-textconv".as_ref(),
-        "--line-porcelain".as_ref(),
-        "--root".as_ref(),
-        "--encoding=UTF-8".as_ref(),
-        commit_id.as_ref(),
-        "--".as_ref(),
-        path.as_os_str(),
-    ];
+    read_blame(tree, path, BlameSource::Commit(commit_id), cancel)
+}
+
+/// Attribute an editor snapshot against the current worktree's HEAD. The all-zero object ID
+/// denotes an uncommitted line. Return no attribution if the snapshot cannot be mapped safely.
+pub fn blame_contents(
+    tree: &Worktree,
+    path: &Path,
+    contents: &[u8],
+    cancel: &AtomicBool,
+) -> Result<Vec<BlameLine>, GitError> {
+    check_path(path)?;
+    if contents.is_empty() {
+        return Ok(Vec::new());
+    }
+    let attrs = ["check-attr", "-z", "--all", "--"].map(OsStr::new);
+    let args = [&attrs[..], &[path.as_os_str()]].concat();
+    let output = execute(
+        &tree.root_path,
+        &args,
+        Mode::OfflineBackgroundRead(cancel),
+        |_| {},
+    )?
+    .checked()?;
+    // --no-textconv does not disable clean filters. Do not pass editor text to them.
+    if output
+        .split(|&byte| byte == 0)
+        .skip(1)
+        .step_by(3)
+        .any(|attribute| attribute == b"filter")
+    {
+        return Ok(Vec::new());
+    }
+    let lines = read_blame(tree, path, BlameSource::Contents(contents), cancel)?;
+    let mut expected = contents.split_inclusive(|&byte| byte == b'\n');
+    let aligned = lines.iter().enumerate().all(|(index, line)| {
+        line.line_number == index + 1
+            && expected.next().is_some_and(|raw| {
+                let body = raw.strip_suffix(b"\n").unwrap_or(raw);
+                let actual = line.content.as_slice();
+                let matches_line = |body: &[u8]| {
+                    body == actual
+                        || (raw.ends_with(b"\n") && body.strip_suffix(b"\r") == Some(actual))
+                };
+                matches_line(body)
+                    || (index == 0 && body.strip_prefix(b"\xEF\xBB\xBF").is_some_and(matches_line))
+            })
+    });
+    Ok(if aligned && expected.next().is_none() {
+        lines
+    } else {
+        Vec::new()
+    })
+}
+
+enum BlameSource<'a> {
+    Commit(&'a str),
+    Contents(&'a [u8]),
+}
+
+fn read_blame(
+    tree: &Worktree,
+    path: &Path,
+    source: BlameSource<'_>,
+    cancel: &AtomicBool,
+) -> Result<Vec<BlameLine>, GitError> {
+    let mut args = [
+        "blame",
+        "--no-textconv",
+        "--line-porcelain",
+        "--root",
+        "--encoding=UTF-8",
+    ]
+    .map(OsStr::new)
+    .to_vec();
+    let (stdin, mode) = match source {
+        BlameSource::Commit(id) => {
+            args.push(id.as_ref());
+            (Stdio::null(), Mode::BackgroundRead(cancel))
+        }
+        BlameSource::Contents(contents) => {
+            check_cancel(cancel)?;
+            args.extend(["--contents", "-"].map(OsStr::new));
+            (input_file(contents)?, Mode::OfflineBackgroundRead(cancel))
+        }
+    };
+    args.extend(["--".as_ref(), path.as_os_str()]);
     let mut result = Vec::new();
-    stream(&tree.root_path, &args, Stdio::null(), cancel, |reader| {
+    stream_with_mode(&tree.root_path, &args, stdin, mode, |reader| {
         let mut lines = reader.split(b'\n');
         while let Some(header) = lines.next() {
             check_cancel(cancel)?;
@@ -805,6 +886,7 @@ pub fn blame(
             let original_line = number(parts.next().unwrap_or_default())?;
             let line_number = number(parts.next().unwrap_or_default())?;
             let (mut author, mut timestamp, mut original_path) = (None, None, None);
+            let mut author_email = String::new();
             loop {
                 let line = lines
                     .next()
@@ -815,6 +897,7 @@ pub fn blame(
                         original_line,
                         line_number,
                         author: author.ok_or_else(|| invalid("missing blame author"))?,
+                        author_email,
                         timestamp: timestamp.ok_or_else(|| invalid("missing blame author time"))?,
                         original_path: original_path
                             .ok_or_else(|| invalid("missing blame filename"))?,
@@ -823,6 +906,11 @@ pub fn blame(
                     break;
                 } else if let Some(name) = line.strip_prefix(b"author ") {
                     author = Some(String::from_utf8_lossy(name).into_owned());
+                } else if let Some(email) = line
+                    .strip_prefix(b"author-mail <")
+                    .and_then(|email| email.strip_suffix(b">"))
+                {
+                    author_email = String::from_utf8_lossy(email).into_owned();
                 } else if let Some(time) = line.strip_prefix(b"author-time ") {
                     timestamp = Some(number(time)?);
                 } else if let Some(path) = line.strip_prefix(b"filename ") {
@@ -907,6 +995,7 @@ mod folder_pages {
                 .command(repo)
                 .args(["commit", "--allow-empty", "-m", message])
                 .env("GIT_AUTHOR_DATE", author)
+                .env("GIT_AUTHOR_EMAIL", "author@example.invalid")
                 .env("GIT_COMMITTER_DATE", committer)
                 .output()
                 .unwrap();
@@ -932,6 +1021,15 @@ mod folder_pages {
                 .collect::<Vec<_>>(),
             ["merge", "main", "side tip", "side base", "Initial"],
         );
+        assert_eq!(expected[1].author_email, "author@example.invalid");
+        assert_eq!(expected[1].timestamp, 1_700_000_400);
+        let recent = HistoryQuery::recent_local(&tree, &[], &cancel).unwrap();
+        let main = recent
+            .iter()
+            .find(|commit| commit.subject == "main")
+            .unwrap();
+        assert_eq!(main.author_email, expected[1].author_email);
+        assert_eq!(main.timestamp, 1_700_000_100);
 
         let read = |pager: &mut HistoryPager, offset, limit| {
             pager

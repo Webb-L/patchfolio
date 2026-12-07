@@ -42,6 +42,7 @@ fn commit(fixture: &GitFixture, subject: &str, day: u32, author: &str) -> String
         .command(&fixture.repo)
         .args(["commit", "--allow-empty", "-m", subject])
         .env("GIT_AUTHOR_NAME", author)
+        .env("GIT_AUTHOR_EMAIL", format!("author-{day}@example.invalid"))
         .env("GIT_AUTHOR_DATE", &date)
         .env("GIT_COMMITTER_DATE", date)
         .output()
@@ -80,6 +81,13 @@ fn fork_merge_filters_snapshot_and_detail() {
     assert_eq!(all.len(), 4);
     assert_eq!(all[0].id, merge);
     assert_eq!(all[0].parents, [main.clone(), side.clone()]);
+    assert_eq!(
+        all.iter()
+            .find(|commit| commit.id == side)
+            .unwrap()
+            .author_email,
+        "author-3@example.invalid"
+    );
     assert!(
         query
             .references()
@@ -101,7 +109,8 @@ fn fork_merge_filters_snapshot_and_detail() {
     let detail = history::commit_detail(&tree, &side, &AtomicBool::new(false)).unwrap();
     assert_eq!(detail.commit.parents, std::slice::from_ref(&common));
     assert_eq!(detail.commit.author, "Guest [A]");
-    assert_eq!(detail.email, "fixture@example.invalid");
+    assert_eq!(detail.email, "author-3@example.invalid");
+    assert_eq!(detail.commit.author_email, detail.email);
     assert!(detail.message.contains("\n\nBody with detail."));
     for filter in [
         HistoryFilter {
@@ -278,7 +287,56 @@ fn renamed_file_history_and_line_blame_keep_native_identity() {
     );
     assert_eq!(lines[1].commit_id, edit);
     assert_eq!(lines[1].author, "Editor");
+    assert_eq!(lines[0].author_email, "author-1@example.invalid");
+    assert_eq!(lines[1].author_email, "author-3@example.invalid");
     assert_eq!(lines[1].content, b"modified");
+}
+
+#[test]
+fn worktree_blame_attributes_the_editor_snapshot_not_the_saved_file() {
+    let f = GitFixture::new();
+    f.git(&f.repo, ["config", "core.autocrlf", "true"]);
+    let path = Path::new("-editor [literal] 文件.txt");
+    fs::write(f.repo.join(path), b"\xef\xbb\xbfunchanged\r\nold\r\n").unwrap();
+    f.git(&f.repo, ["add", "--", path.to_str().unwrap()]);
+    let id = commit(&f, "baseline", 1, "Original Author");
+    let tree = Worktree::discover(&f.repo).unwrap();
+    fs::write(f.repo.join(path), b"disk contents").unwrap();
+    let cancel = AtomicBool::new(false);
+    let contents = b"\xef\xbb\xbfunchanged\r\nreplacement\r\ninserted";
+    let lines = history::blame_contents(&tree, path, contents, &cancel).unwrap();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0].commit_id, id);
+    assert_eq!(lines[0].author, "Original Author");
+    assert_eq!(lines[0].author_email, "author-1@example.invalid");
+    assert_eq!(lines[0].timestamp, 1_706_788_800);
+    for (index, line) in lines[1..].iter().enumerate() {
+        assert_eq!(line.line_number, index + 2);
+        assert!(line.commit_id.bytes().all(|byte| byte == b'0'));
+    }
+    assert_eq!(lines[2].content, b"inserted");
+    let with_literal_cr = history::blame_contents(&tree, path, b"literal\r", &cancel).unwrap();
+    assert_eq!(with_literal_cr[0].content, b"literal\r");
+    assert_eq!(fs::read(f.repo.join(path)).unwrap(), b"disk contents");
+
+    let new_file = "new.txt";
+    fs::write(f.repo.join(new_file), b"staged\n").unwrap();
+    f.git(&f.repo, ["add", "--", new_file]);
+    assert!(
+        history::blame_contents(&tree, Path::new(new_file), b"staged\n", &cancel).unwrap()[0]
+            .commit_id
+            .bytes()
+            .all(|byte| byte == b'0')
+    );
+
+    fs::write(f.repo.join(".gitattributes"), b"*.txt filter=guard\n").unwrap();
+    f.git(&f.repo, ["config", "filter.guard.clean", "exit 97"]);
+    f.git(&f.repo, ["config", "filter.guard.required", "true"]);
+    assert!(
+        history::blame_contents(&tree, path, contents, &cancel)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

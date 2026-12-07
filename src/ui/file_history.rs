@@ -4,6 +4,7 @@ use crate::git::{
     history::{self, BlameLine, Commit, CommitDetail, HistoryQuery},
 };
 use crate::ui::{
+    author_avatar::AuthorAvatar,
     context_menu::{self, attach, copy_item, target_item},
     history::timestamp,
     message, panel_feedback,
@@ -12,7 +13,6 @@ use gpui_kit::{
     base::{Toolbar, ToolbarGroup},
     component::{
         ActiveTheme, Disableable, Selectable, Sizable,
-        avatar::Avatar,
         button::{Button, ButtonVariants},
         empty::Empty,
         label::Label,
@@ -460,7 +460,7 @@ impl DiffView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(Avatar::new().xsmall().name(d.commit.author.clone()))
+                            .child(AuthorAvatar::new(d.commit.author.clone(), &d.email))
                             .child(Label::new(format!(
                                 "{} · {} <{}>",
                                 message("history_author"),
@@ -505,7 +505,7 @@ impl DiffView {
                 };
                 range
                     .filter_map(|i| {
-                        let (author, main, meta, full) = match &state.content {
+                        let (author, email, main, meta, full) = match &state.content {
                             Content::History(rows) => {
                                 let c = rows.get(i)?;
                                 let meta = format!(
@@ -516,6 +516,7 @@ impl DiffView {
                                 );
                                 (
                                     &c.author,
+                                    &c.author_email,
                                     c.subject.clone(),
                                     meta,
                                     format!(
@@ -544,6 +545,7 @@ impl DiffView {
                                 let code = String::from_utf8_lossy(&b.content);
                                 (
                                     &b.author,
+                                    &b.author_email,
                                     format!("{}   {code}", b.line_number),
                                     label(&b.commit_id[..9]),
                                     format!("{} · {code}", label(&b.commit_id)),
@@ -569,7 +571,7 @@ impl DiffView {
                                     .gap_1()
                                     .text_size(px(12.))
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(Avatar::new().xsmall().name(author.clone()))
+                                    .child(AuthorAvatar::new(author.clone(), email))
                                     .child(div().min_w_0().truncate().child(meta)),
                             )
                             .tooltip(move |w, cx| {

@@ -13,8 +13,10 @@ Patchfolio is a desktop Git client for Linux, Windows and macOS. In one workspac
 - Filter commit history, compare two revisions, and view side-by-side or unified diffs per file.
 - Stage by file, hunk or line; commit or amend; manage branches, tags, remotes and worktrees.
 - Resolve Git conflicts, manage stashes and in-app shelves, and import or export patches.
-- Browse workspace files, edit UTF-8 text, search and replace, and preview Markdown.
+- Browse workspace files, edit UTF-8 text, see the current line's Git author avatar, name and timestamp, search and replace, and preview Markdown.
 - Use the interface in Simplified Chinese or English, with keyboard navigation, screen reader support, and light and dark themes.
+
+Commit author avatars load from GitHub or Gravatar. For Gravatar, Patchfolio sends only a SHA-256 hash computed locally, never the original email address. If no image is available, Patchfolio shows the author's initials.
 
 ## Install
 

@@ -3745,6 +3745,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.selections.active().cursor_offset()
     }
 
+    pub(super) fn active_line_end_annotation(&self) -> Option<(usize, &SharedString)> {
+        self.extras
+            .line_end_annotation(self.document_revision)
+            .filter(|(row, _)| *row == self.text.offset_to_point(self.cursor()).row)
+    }
+
     /// Returns the active selection.
     pub(super) fn active_selection(&self) -> &CursorSelection {
         self.selections.active()
@@ -5628,6 +5634,9 @@ impl<M: InputModeKind> InputBaseState<M> {
                 this.when_some(accessibility.role, |this, role| this.role(role))
                     .when_some(accessibility.label.clone(), |this, label| {
                         this.aria_label(label)
+                    })
+                    .when_some(self.active_line_end_annotation(), |this, (_, text)| {
+                        this.aria_description(text.clone())
                     })
                     .when_some(accessibility.placeholder.clone(), |this, placeholder| {
                         this.aria_placeholder(placeholder)
@@ -14242,6 +14251,30 @@ impl InputBaseState<crate::input::EditorMode> {
         match &self.mode {
             LayoutMode::CodeEditor { language, .. } => language.name(),
             _ => SharedString::default(),
+        }
+    }
+
+    /// Show a single-line annotation after the given zero-based row when the caret
+    /// is on that row. The annotation is outside the editable value and only
+    /// applies to the current document revision. Its optional leading element
+    /// is decorative and should not be interactive or have an accessible name.
+    pub fn set_line_end_annotation(
+        &mut self,
+        annotation: Option<(usize, SharedString)>,
+        leading: Option<Rc<dyn Fn() -> gpui::AnyElement>>,
+        cx: &mut Context<Self>,
+    ) {
+        let annotation = annotation.map(|(row, text)| (self.document_revision, row, text));
+        let leading = annotation.as_ref().and(leading);
+        let same_leading = match (&self.extras.line_end_annotation_leading, &leading) {
+            (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if self.extras.line_end_annotation != annotation || !same_leading {
+            self.extras.line_end_annotation = annotation;
+            self.extras.line_end_annotation_leading = leading;
+            cx.notify();
         }
     }
 

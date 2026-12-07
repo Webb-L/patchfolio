@@ -248,7 +248,16 @@ pub(crate) fn stream(
     cancel: &AtomicBool,
     read: impl FnOnce(&mut dyn BufRead) -> Result<(), GitError> + Send,
 ) -> Result<(), GitError> {
-    let mode = Mode::BackgroundRead(cancel);
+    stream_with_mode(cwd, args, stdin, Mode::BackgroundRead(cancel), read)
+}
+
+fn stream_with_mode(
+    cwd: &Path,
+    args: &[&OsStr],
+    stdin: Stdio,
+    mode: Mode<'_>,
+    read: impl FnOnce(&mut dyn BufRead) -> Result<(), GitError> + Send,
+) -> Result<(), GitError> {
     let mut git = git_command(cwd, mode)?;
     // Git log and blame should flush records even when stdout is a pipe.
     git.env("GIT_FLUSH", "1");

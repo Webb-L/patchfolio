@@ -23,6 +23,7 @@ use std::{cell::RefCell, io, rc::Rc};
 mod ignore;
 mod ignore_completion;
 mod image_preview;
+mod inline_blame;
 mod markdown;
 mod search;
 
@@ -120,6 +121,7 @@ pub(super) struct FilesPage {
     open: Option<(PathBuf, Option<SearchHit>)>,
     read: Option<Arc<AtomicBool>>,
     document: Option<Document>,
+    inline_blame: inline_blame::InlineBlame,
     editor_unwrapped: bool,
     image_zoom: image_preview::ImageZoom,
     writing: bool,
@@ -171,6 +173,7 @@ fn editor_soft_wrap(text: &str) -> bool {
 
 impl FilesPage {
     fn set_document(&mut self, document: Option<Document>, cx: &mut App) {
+        self.clear_inline_blame(cx);
         self.image_zoom = Default::default();
         if let Some(previous) = std::mem::replace(&mut self.document, document)
             && let DocumentContent::Image(image, _) = previous.content.as_ref()
@@ -298,6 +301,7 @@ impl FolderView {
         });
         cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.refresh_inline_blame(true, cx);
                 this.files.markdown.edited();
                 if this.files.notice.as_ref() == Some(&message("files_saved")) {
                     this.files.notice = None;
@@ -329,6 +333,7 @@ impl FolderView {
         })
         .detach();
         cx.observe(&editor, |this, editor, cx| {
+            this.files.sync_inline_blame(cx);
             let selection = editor.read(cx).selected_range();
             let selection = (!selection.is_empty()).then_some(selection);
             if selection != this.files.markdown_selection {
@@ -378,6 +383,7 @@ impl FolderView {
         self.files.retry = None;
         self.files.reset_tree();
         cancel(&mut self.files.read);
+        self.files.clear_inline_blame(cx);
         self.files.search.invalidate();
         self.files.markdown.invalidate(cx);
         self.files.ignore.invalidate();
@@ -576,6 +582,7 @@ impl FolderView {
             return;
         };
         cancel(&mut self.files.read);
+        self.files.clear_inline_blame(cx);
         self.files.notice = None;
         let request = Arc::new(AtomicBool::new(false));
         self.files.read = Some(request.clone());
@@ -630,7 +637,10 @@ impl FolderView {
                         this.load_editor_text(text, position, w, cx);
                         this.focus_file_document(w, cx);
                     }
-                    Err(error) => this.files.notice = Some(failed(error)),
+                    Err(error) => {
+                        this.files.notice = Some(failed(error));
+                        this.refresh_inline_blame(false, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -672,6 +682,7 @@ impl FolderView {
             }
         });
         self.files.markdown.edited();
+        self.refresh_inline_blame(false, cx);
     }
 
     fn focus_file_document(&self, w: &mut Window, cx: &App) {
@@ -1394,6 +1405,7 @@ impl FolderView {
             self.files.loading.retain(|path, _| paths.contains(path));
             self.reload_file_dirs(paths, cx);
             self.recheck_open_file(w, cx);
+            self.refresh_inline_blame(false, cx);
         }
         cx.notify();
     }

@@ -1,3 +1,4 @@
+mod author_avatar;
 mod changes;
 mod conflicts;
 mod context_menu;

@@ -370,6 +370,9 @@ impl FolderView {
     }
 
     pub(super) fn prepare_scope(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.entry != Entry::Files {
+            self.files.clear_inline_blame(cx);
+        }
         if self.dashboard || self.entry == Entry::Files {
             return;
         }

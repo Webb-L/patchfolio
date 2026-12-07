@@ -138,6 +138,16 @@ pub trait InputExtras: Default + 'static {
         false
     }
 
+    /// A read-only annotation for one row of the given document revision.
+    fn line_end_annotation(&self, _revision: u64) -> Option<(usize, &gpui::SharedString)> {
+        None
+    }
+
+    /// The optional decorative element displayed ahead of the annotation.
+    fn line_end_annotation_leading(&self) -> Option<&Rc<dyn Fn() -> gpui::AnyElement>> {
+        None
+    }
+
     /// The provider of the spacers, if one is set.
     fn spacer_provider(&self) -> Option<Rc<dyn SpacerProvider>> {
         None
@@ -462,6 +472,8 @@ pub struct EditorExtras {
     pub(crate) gutter_decorations_width: gpui::Pixels,
     pub(crate) overview_ruler_decorations: DecorationCollections<OverviewRulerDecoration>,
     pub(crate) line_decorations: LineDecorationProviders,
+    pub(crate) line_end_annotation: Option<(u64, usize, gpui::SharedString)>,
+    pub(crate) line_end_annotation_leading: Option<Rc<dyn Fn() -> gpui::AnyElement>>,
     pub(crate) spacer_provider: Option<Rc<dyn SpacerProvider>>,
     pub(crate) inline_completion: InlineCompletion,
     pub(crate) context_menu_content: ContextMenuContent,
@@ -480,6 +492,8 @@ impl Default for EditorExtras {
             gutter_decorations_width: gpui::px(3.),
             overview_ruler_decorations: DecorationCollections::default(),
             line_decorations: LineDecorationProviders::default(),
+            line_end_annotation: None,
+            line_end_annotation_leading: None,
             spacer_provider: None,
             inline_completion: InlineCompletion::default(),
             context_menu_content: ContextMenuContent::default(),

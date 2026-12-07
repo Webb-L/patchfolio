@@ -13,8 +13,8 @@ use gpui::{
     HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, LayoutId,
     LongPressEvent, MouseButton, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Path,
     Pixels, Point, Position, ShapedLine, SharedString, Size, Style, Styled as _, TextAlign,
-    TextRun, TextStyle, TouchDragEvent, TouchPhase, UnderlineStyle, Window, fill, point, px,
-    relative, size,
+    TextRun, TextStyle, TouchDragEvent, TouchPhase, TruncateFrom, UnderlineStyle, Window, fill,
+    point, px, relative, size,
 };
 use ropey::Rope;
 use smallvec::SmallVec;
@@ -74,6 +74,14 @@ const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
 const MIN_LINE_NUMBER_DIGITS: usize = 3;
 const MAX_LINE_NUMBER_DIGITS: usize = 9;
 const MAX_DISPLAYED_LINE_NUMBER: usize = 999_999_999;
+
+fn text_alignment_scroll_offset(align: TextAlign, overflow: Pixels) -> Pixels {
+    match align {
+        TextAlign::Right => overflow.max(px(0.)),
+        TextAlign::Center => overflow.half().max(px(0.)),
+        TextAlign::Left => px(0.),
+    }
+}
 
 pub(super) fn line_number_len(total_lines: usize) -> usize {
     (total_lines.max(1).ilog10() as usize + 1).clamp(MIN_LINE_NUMBER_DIGITS, MAX_LINE_NUMBER_DIGITS)
@@ -3509,6 +3517,12 @@ struct CursorRenderInfo {
     is_active: bool,
 }
 
+struct LineEndAnnotationLayout {
+    origin: Point<Pixels>,
+    leading: Option<AnyElement>,
+    text: Option<ShapedLine>,
+}
+
 pub(super) struct PrepaintState {
     /// The lines of entire lines.
     last_layout: LastLayout,
@@ -3526,6 +3540,7 @@ pub(super) struct PrepaintState {
     cursor_scroll_offset: Point<Pixels>,
     /// row index (zero based), no wrap, same line as the cursor.
     current_row: Option<usize>,
+    line_end_annotation: Option<LineEndAnnotationLayout>,
     active_row: Option<usize>,
     selection_paths: Vec<Path>,
     hover_highlight_path: Option<Path>,
@@ -4140,6 +4155,80 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let ghost_line_count = ghost_lines.len();
         let ghost_lines_height = ghost_line_count as f32 * line_height;
 
+        let annotation = state
+            .active_line_end_annotation()
+            .filter(|(row, _)| ghost_first_line.is_none() && !state.display_map.is_folded_at(*row))
+            .map(|(row, text)| {
+                (
+                    row,
+                    text.clone(),
+                    state.extras.line_end_annotation_leading().cloned(),
+                    dim(state.editor_style.muted_foreground),
+                )
+            });
+        let line_end_annotation = annotation.and_then(|(row, text, leading, color)| {
+            let line = last_layout.line(row)?;
+            let last = line.wrapped_lines.last()?;
+            let x = line.row_x(line.wrapped_lines.len() - 1, last_layout.content_width)
+                + last.width
+                + px(12.);
+            let left_aligned = last_layout.text_align == TextAlign::Left;
+            let max_width = text_width - RIGHT_MARGIN - if left_aligned { px(0.) } else { x };
+            if max_width <= px(0.) {
+                return None;
+            }
+            let leading = leading.map(|render| {
+                let mut element = gpui::div()
+                    .flex()
+                    .h(line_height)
+                    .items_center()
+                    .overflow_hidden()
+                    .child(render())
+                    .into_any_element();
+                let size = element.layout_as_root(
+                    size(
+                        gpui::AvailableSpace::MaxContent,
+                        gpui::AvailableSpace::Definite(line_height),
+                    ),
+                    window,
+                    cx,
+                );
+                (element, size.width)
+            });
+            let leading_width = leading.as_ref().map_or(px(0.), |(_, width)| *width);
+            let text_inset = leading
+                .as_ref()
+                .map_or(px(0.), |(_, width)| *width + px(6.));
+            let max_text_width = max_width - text_inset;
+            let shaped = (max_text_width > px(0.))
+                .then(|| {
+                    let annotation_size = text_size * 0.9;
+                    let mut run = text_style.to_run(text.len());
+                    run.color = color;
+                    let runs = [run];
+                    let (text, runs) = window
+                        .text_system()
+                        .line_wrapper(text_style.font(), annotation_size)
+                        .truncate_line(text, max_text_width, "…", &runs, TruncateFrom::End);
+                    window
+                        .text_system()
+                        .shape_line(text, annotation_size, &runs, None)
+                })
+                .filter(|shaped| shaped.width <= max_text_width);
+            if shaped.is_none() && leading.is_none() {
+                return None;
+            }
+            if left_aligned {
+                // Make a long annotation scrollable without changing the text's wrap width.
+                let width = shaped
+                    .as_ref()
+                    .map_or(leading_width, |line| text_inset + line.width);
+                longest_line_width = longest_line_width.max(x + width);
+            }
+            Some((row, x, leading, text_inset, shaped))
+        });
+
+        let state = self.state.read(cx);
         let total_wrapped_lines =
             state.display_map.wrap_row_count() + state.display_map.spacer_row_count();
         let empty_bottom_height = empty_bottom_height(
@@ -4397,6 +4486,30 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         );
 
         let token_elements = self.prepaint_tokens(&last_layout, bounds, token_elements, window, cx);
+        let line_end_annotation = line_end_annotation.and_then(|(row, x, leading, inset, text)| {
+            let (top, height) = last_layout
+                .row_extents()
+                .zip(&last_layout.visible_buffer_lines)
+                .find_map(|(extent, &line)| (line == row).then_some(extent))?;
+            let align_offset = text_alignment_scroll_offset(
+                last_layout.text_align,
+                scroll_size.width - bounds.size.width,
+            );
+            let origin = bounds.origin
+                + point(
+                    last_layout.text_origin_x + x + align_offset,
+                    top + height - line_height,
+                );
+            let leading = leading.map(|(mut element, _)| {
+                element.prepaint_at(origin, window, cx);
+                element
+            });
+            Some(LineEndAnnotationLayout {
+                origin: origin + point(inset, px(0.)),
+                leading,
+                text,
+            })
+        });
 
         // The layout is published here, at the end of prepaint, not in paint.
         // Under GPUI Fast a view drawn again from the last frame around a view
@@ -4485,6 +4598,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             cursor_infos,
             cursor_scroll_offset,
             current_row,
+            line_end_annotation,
             active_row,
             selection_paths,
             search_match_paths,
@@ -4612,15 +4726,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         }
 
         // Keep scrollbar offset always be positive，Start from the left position
-        let scroll_offset = if text_align == TextAlign::Right {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width).max(px(0.))
-        } else if text_align == TextAlign::Center {
-            (prepaint.scroll_size.width - prepaint.bounds.size.width)
-                .half()
-                .max(px(0.))
-        } else {
-            px(0.)
-        };
+        let scroll_offset = text_alignment_scroll_offset(
+            text_align,
+            prepaint.scroll_size.width - prepaint.bounds.size.width,
+        );
 
         let gutter_bounds = editor_gutter_bounds(
             input_bounds,
@@ -4768,6 +4877,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                         );
                         ghost_y += line_height;
                     }
+                }
+            }
+
+            if let Some(annotation) = &mut prepaint.line_end_annotation {
+                if let Some(leading) = &mut annotation.leading {
+                    leading.paint(window, cx);
+                }
+                if let Some(text) = &annotation.text {
+                    let _ = text.paint(
+                        annotation.origin,
+                        line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
             }
 
@@ -5382,6 +5507,65 @@ mod tests {
             DecorationHarness(state, None)
         });
         (editor.unwrap(), window)
+    }
+
+    #[gpui::test]
+    fn line_end_annotation_preserves_wrapping_and_tracks_the_document(cx: &mut TestAppContext) {
+        let text = format!("{}\nnext", "source text ".repeat(12));
+        let (editor, window) = decoration_editor(cx, &text, true);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let wrapped_rows = |state: &EditorState| {
+                state.last_layout.as_ref().unwrap().lines[0]
+                    .wrapped_lines
+                    .len()
+            };
+            let original_rows = wrapped_rows(editor.read(cx));
+            assert!(original_rows > 1);
+            let avatar_bounds = Rc::new(std::cell::Cell::new(None));
+            editor.update(cx, |state, cx| {
+                state.set_selected_range(0..0, cx);
+                let avatar_bounds = avatar_bounds.clone();
+                state.set_line_end_annotation(
+                    Some((0, "作者 · 时间".into())),
+                    Some(Rc::new(move || {
+                        let avatar_bounds = avatar_bounds.clone();
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |bounds, _, _, _| avatar_bounds.set(Some(bounds)),
+                        )
+                        .size(px(16.))
+                        .into_any_element()
+                    })),
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+            let state = editor.read(cx);
+            assert_eq!(wrapped_rows(state), original_rows);
+            assert_eq!(state.value().as_str(), text);
+            assert_eq!(state.selected_range(), 0..0);
+            let layout = state.last_layout.as_ref().unwrap();
+            let (top, height) = layout.row_extents().next().unwrap();
+            let last_visual_row_center =
+                state.last_bounds.unwrap().top() + top + height - layout.line_height.half();
+            assert!(
+                (avatar_bounds.get().unwrap().center().y - last_visual_row_center).abs() < px(1.)
+            );
+            assert_eq!(
+                state.active_line_end_annotation().unwrap().1.as_str(),
+                "作者 · 时间"
+            );
+
+            editor.update(cx, |state, cx| {
+                state.set_selected_range(text.len()..text.len(), cx);
+                assert!(state.active_line_end_annotation().is_none());
+                state.set_selected_range(0..0, cx);
+                state.replace("edit", window, cx);
+                assert!(state.active_line_end_annotation().is_none());
+            });
+        });
     }
 
     const GUTTER_ICON_PATH: &str = "icons/gutter-icon.svg";

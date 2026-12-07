@@ -1683,6 +1683,9 @@ menu_stale:
 files_apply_replace:
   en: "Apply Replacements"
   zh-CN: "应用替换"
+files_blame_uncommitted:
+  en: "Not committed"
+  zh-CN: "尚未提交"
 files_busy:
   en: "File operation in progress"
   zh-CN: "正在处理文件"

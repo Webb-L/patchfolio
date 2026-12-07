@@ -228,6 +228,7 @@ impl FolderView {
 
     pub(in crate::ui) fn show_dashboard(&mut self, cx: &mut Context<Self>) {
         self.dashboard = true;
+        self.files.clear_inline_blame(cx);
         self.stop_history_paging(None);
         let repos: BTreeSet<_> = self
             .members
