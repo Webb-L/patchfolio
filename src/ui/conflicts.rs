@@ -320,9 +320,9 @@ impl OperationsView {
             preview_error: None,
             source: Source::Result,
             choice: Choice::Edit,
-            editor: cx.new(|cx| EditorState::new(w, cx).line_number(true)),
+            editor: cx.new(|cx| super::preview::editor(w, cx).line_number(true)),
             versions: std::array::from_fn(|_| {
-                cx.new(|cx| EditorState::new(w, cx).line_number(true))
+                cx.new(|cx| super::preview::editor(w, cx).line_number(true))
             }),
             drafts: BTreeMap::new(),
             resolved: BTreeSet::new(),

@@ -793,11 +793,21 @@ impl FolderView {
             };
             let theme = cx.theme();
             let rounded = StyleRefinement::default().rounded(theme.semantic_tokens().radius.md);
+            let mut code_block = rounded.clone().pt(px(36.));
+            let mut table = rounded;
+            table.overflow.x = Some(Overflow::Scroll);
+            let mut table_cell = StyleRefinement::default();
+            if !crate::ui::preview::wrapping(cx) {
+                code_block.overflow.x = Some(Overflow::Scroll);
+                code_block = code_block.whitespace_nowrap();
+                table_cell = table_cell.whitespace_nowrap();
+            }
             let style = TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
                 .with_link(theme.link)
                 .with_code_background(theme.muted)
-                .with_code_block(rounded.clone().pt(px(36.)))
-                .with_table(rounded)
+                .with_code_block(code_block)
+                .with_table(table)
+                .with_table_cell(table_cell)
                 .with_table_head(
                     StyleRefinement::default()
                         .bg(theme.table_head)

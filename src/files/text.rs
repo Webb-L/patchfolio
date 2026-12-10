@@ -271,11 +271,5 @@ fn text_excerpt(body: &[u8]) -> Option<String> {
     {
         return None;
     }
-    Some(
-        text.lines()
-            .take(64)
-            .map(|line| line.chars().take(240).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    Some(text.lines().take(64).collect::<Vec<_>>().join("\n"))
 }

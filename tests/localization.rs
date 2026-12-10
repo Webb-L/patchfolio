@@ -66,6 +66,18 @@ fn theme_preference_round_trips_and_older_settings_use_classic() {
 }
 
 #[test]
+fn preview_wrap_defaults_on_and_round_trips_when_disabled() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    std::fs::write(&path, r#"{"languagePreference":"en"}"#).unwrap();
+    let mut settings = AppSettings::load(&path).unwrap();
+    assert!(settings.preview_wrap);
+    settings.preview_wrap = false;
+    settings.save(&path).unwrap();
+    assert_eq!(AppSettings::load(&path).unwrap(), settings);
+}
+
+#[test]
 fn every_message_has_both_translations_and_the_same_variables() {
     let document: serde_json::Value =
         serde_saphyr::from_str(include_str!("../locales/ui.yml")).unwrap();

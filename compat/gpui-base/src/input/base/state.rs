@@ -14108,6 +14108,11 @@ impl<M: crate::input::MultiLineMode> InputBaseState<M> {
 
     /// Update the soft wrap mode, default is true.
     pub fn set_soft_wrap(&mut self, wrap: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.update_soft_wrap(wrap, cx);
+    }
+
+    /// Update the soft wrap mode without requiring a mutable window.
+    pub fn update_soft_wrap(&mut self, wrap: bool, cx: &mut Context<Self>) {
         self.soft_wrap = wrap;
         if wrap {
             let wrap_width = self

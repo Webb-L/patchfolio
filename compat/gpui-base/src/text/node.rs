@@ -2730,6 +2730,8 @@ impl CodeBlock {
                     .child(lang)
             });
 
+        let vertical_scroll = style.code_block().overflow.y == Some(Overflow::Scroll);
+        let horizontal_scroll = style.code_block().overflow.x == Some(Overflow::Scroll);
         let block = div()
             .w_full()
             .min_w_0()
@@ -2748,8 +2750,9 @@ impl CodeBlock {
             .line_height(relative(1.6))
             .relative()
             .refine_style(&style.code_block())
+            .when(horizontal_scroll, |block| block.flex().items_start().overflow_x_hidden())
             .child(
-                Inline::new(
+                div().when(horizontal_scroll, |track| track.flex_none()).child(Inline::new(
                     self.state.clone(),
                     vec![],
                     fade_highlights(
@@ -2766,7 +2769,7 @@ impl CodeBlock {
                     node_cx.link_click_handler.clone(),
                 )
                 .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
-                .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
+                .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len()))),
             );
         let actions = node_cx.code_block_actions.clone().map(|actions| {
             div()
@@ -2781,7 +2784,7 @@ impl CodeBlock {
         // The id scopes the caller's action ids per code block, so plain ids
         // like `"copy"` don't collide across blocks.
         let id = block_element_id("codeblock", self.span, options.ix);
-        let block = if matches!(style.code_block().overflow.y, Some(Overflow::Scroll)) {
+        let block = if vertical_scroll || horizontal_scroll {
             let scroll_handle = window
                 .use_keyed_state(
                     block_element_id("codeblock-scroll", self.span, options.ix),
@@ -2790,8 +2793,6 @@ impl CodeBlock {
                 )
                 .read(cx)
                 .clone();
-            // Scroll mode is opted in by setting `style.code_block`'s
-            // `overflow.y` to `Overflow::Scroll`.
             // The mask consumes the wheel in the capture phase, so an ancestor
             // `gpui::list` doesn't scroll on the same event. Mask, scrollbar
             // and actions are siblings of the scrolled block, so they stay
@@ -2802,12 +2803,14 @@ impl CodeBlock {
                 .min_w_0()
                 .relative()
                 .child(block.id("scroll").track_scroll(&scroll_handle))
-                .child(ScrollableMask::new(Axis::Vertical, &scroll_handle).id(id))
+                .when(vertical_scroll, |d| d.child(ScrollableMask::new(Axis::Vertical, &scroll_handle).id("code-y")))
+                .when(horizontal_scroll, |d| d.child(ScrollableMask::new(Axis::Horizontal, &scroll_handle).id("code-x")))
                 .child(
                     div()
                         .absolute()
                         .inset_0()
-                        .child(Scrollbar::vertical(&scroll_handle)),
+                        .when(vertical_scroll, |d| d.child(Scrollbar::vertical(&scroll_handle)))
+                        .when(horizontal_scroll, |d| d.child(Scrollbar::horizontal(&scroll_handle))),
                 )
                 .children(actions)
                 .children(lang_label)

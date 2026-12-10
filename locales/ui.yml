@@ -419,6 +419,18 @@ diff_swap:
 diff_exit_compare:
   en: "Exit comparison"
   zh-CN: "退出比较"
+preview_wrap:
+  en: Soft wrap
+  zh-CN: 自动换行
+preview_wrap_details:
+  en: Applies to text previews. Turn it off to scroll long lines horizontally.
+  zh-CN: 适用于文本预览。关闭后可横向滚动查看长行。
+preview_wrap_on:
+  en: "On"
+  zh-CN: 开启
+preview_wrap_off:
+  en: "Off"
+  zh-CN: 关闭
 diff_pair:
   en: "Side by side"
   zh-CN: "并排"
@@ -782,6 +794,9 @@ changes_staged:
 changes_partially_staged:
   en: "Partially staged"
   zh-CN: "部分暂存"
+changes_untracked:
+  en: "Untracked"
+  zh-CN: "未跟踪"
 changes_select_files:
   en: "Select"
   zh-CN: "选择"
@@ -2869,11 +2884,11 @@ credentials_ssh_invalid_name:
   en: Use a simple file name without slashes, spaces, or .pub.
   zh-CN: 请使用不含斜杠、空格或 .pub 后缀的文件名。
 credentials_settings_summary_accounts:
-  en: "%{count} HTTPS remote account(s) active in this session"
-  zh-CN: "本次会话已登录 %{count} 个 HTTPS 远端账号"
+  en: "Signed-in accounts this session: %{count}"
+  zh-CN: "本次会话已登录 %{count} 个账号"
 credentials_settings_summary_none:
-  en: No HTTPS remote accounts active in this session
-  zh-CN: 本次会话尚无已登录的 HTTPS 远端账号
+  en: No accounts signed in this session
+  zh-CN: 本次会话未登录
 credentials_settings_manage:
   en: Manage remote credentials & SSH
   zh-CN: 管理远端凭据与 SSH 身份

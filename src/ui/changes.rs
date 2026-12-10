@@ -3,10 +3,11 @@ mod template;
 
 use super::{
     context_menu::{self, attach, confirm_target, copy_item, target_item},
-    diff::{LONG_LINE_BYTES, describe, file_path, line_cell_with_code, line_excerpt},
+    diff::{LinePan, describe, diff_column_advance, file_path, line_cell_with_code, paint_line},
     message,
     organization::OpenOrganization,
     panel_feedback,
+    preview::{self, HorizontalPan},
 };
 use crate::git::{
     GitError,
@@ -31,21 +32,16 @@ use gpui_kit::{
 use rust_i18n::t;
 use selection::{Point as CodePoint, Selection, Version};
 use std::{
-    ops::Range,
+    cell::Cell,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
 };
 use template::TemplateAction;
 
 const PREVIEW_ROW_HEIGHT: Pixels = px(26.);
-const SCROLL_GESTURE_GAP: Duration = Duration::from_millis(220);
-
-pub(super) struct AdjacentChange {
-    pub(super) previous: bool,
-}
 
 #[derive(Clone, Copy)]
 enum PreviewRow {
@@ -57,6 +53,7 @@ enum PreviewRow {
 struct PreviewRows {
     unified: Vec<PreviewRow>,
     paired: Vec<PreviewRow>,
+    max_columns: usize,
 }
 
 impl PreviewRows {
@@ -66,6 +63,9 @@ impl PreviewRows {
             for (h, hunk) in hunks.iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(GitError::Cancelled);
+                }
+                for line in &hunk.lines {
+                    rows.max_columns = rows.max_columns.max(super::diff::display_columns(line));
                 }
                 rows.unified.push(PreviewRow::Hunk(h));
                 rows.paired.push(PreviewRow::Hunk(h));
@@ -105,11 +105,11 @@ pub(super) struct ChangesView {
     tree_writing: bool,
     paired: bool,
     expanded: bool,
-    scroll: UniformListScrollHandle,
+    scroll: ListState,
+    x_offset: Rc<Cell<Pixels>>,
     preview_focus: FocusHandle,
     selection: Option<Selection>,
     selecting: bool,
-    last_scroll: Option<Instant>,
 }
 
 fn side_key(side: Side) -> &'static str {
@@ -120,7 +120,6 @@ fn side_key(side: Side) -> &'static str {
 }
 
 impl EventEmitter<OpenOrganization> for ChangesView {}
-impl EventEmitter<AdjacentChange> for ChangesView {}
 
 impl ChangesView {
     pub(super) fn new(
@@ -129,6 +128,7 @@ impl ChangesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        preview::observe_wrapping(cx, |this| this.scroll.remeasure());
         let draft = cx.new(|cx| TextareaState::new(window, cx));
         let mut view = Self {
             tree,
@@ -149,11 +149,11 @@ impl ChangesView {
             tree_writing: false,
             paired: false,
             expanded: false,
-            scroll: UniformListScrollHandle::new(),
+            scroll: preview::rows(),
+            x_offset: Rc::default(),
             preview_focus: cx.focus_handle().tab_stop(true),
             selection: None,
             selecting: false,
-            last_scroll: None,
         };
         view.template_action(TemplateAction::Load, window, cx);
         view
@@ -309,10 +309,10 @@ impl ChangesView {
         self.pick = Some((side, file));
         self.review = None;
         self.rows = Default::default();
-        self.scroll = UniformListScrollHandle::new();
+        self.scroll = preview::rows();
+        self.x_offset.set(px(0.));
         self.selection = None;
         self.selecting = false;
-        self.last_scroll = None;
         self.scope = Some(Scope::File);
         self.notice = None;
         self.confirmation = None;
@@ -321,50 +321,6 @@ impl ChangesView {
         } else {
             cx.notify();
         }
-    }
-
-    pub(super) fn enter_from_scroll(
-        &mut self,
-        previous: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.last_scroll = Some(Instant::now());
-        if previous {
-            self.scroll.scroll_to_bottom();
-        }
-        w.focus(&self.preview_focus, cx);
-    }
-
-    fn scroll_preview(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.read.is_some() || self.writing || self.selecting {
-            return;
-        }
-        let delta = event.delta.pixel_delta(PREVIEW_ROW_HEIGHT);
-        if event.modifiers.modified() || delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
-            return;
-        }
-        let now = Instant::now();
-        let discrete = !event.delta.precise();
-        let new_gesture = discrete
-            || event.touch_phase == TouchPhase::Started
-            || self
-                .last_scroll
-                .is_none_or(|last| now.duration_since(last) >= SCROLL_GESTURE_GAP);
-        self.last_scroll = Some(now);
-        let scroll = self.scroll.0.borrow().base_handle.clone();
-        let offset = scroll.offset();
-        let bottom = -scroll.max_offset().y;
-        let next = (offset.y + delta.y).clamp(bottom, px(0.));
-        if next != offset.y {
-            scroll.set_offset(point(offset.x, next));
-            cx.notify();
-        } else if new_gesture {
-            cx.emit(AdjacentChange {
-                previous: delta.y > px(0.),
-            });
-        }
-        cx.stop_propagation();
     }
 
     fn write(
@@ -605,10 +561,10 @@ impl ChangesView {
     fn code_cell(
         &self,
         line: &DiffLine,
-        h: usize,
-        i: usize,
+        row: (usize, usize),
         numbers: [bool; 2],
         partial: bool,
+        pan: Option<LinePan>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let old_visible = numbers[0] && line.old_number.is_some();
@@ -618,55 +574,67 @@ impl ChangesView {
         } else {
             Version::Old
         };
-        let row = (h, i);
+        let (h, i) = row;
         let cell = line_cell_with_code(Some(line), numbers, cx, |line| {
-            let display = String::from_utf8_lossy(&line.content).replace('\t', "    ");
-            let mut text = line_excerpt(&display);
-            let visible_len = if display.len() > LONG_LINE_BYTES {
-                text.len() - '…'.len_utf8()
-            } else {
-                text.len()
-            };
-            if line.no_newline && visible_len == display.len() {
-                text.push_str("  ⏎̸");
-            }
+            let painted = paint_line(line, pan);
+            let end = painted.start + painted.len;
             let highlighted = self
                 .selection
                 .filter(|selection| match selection.version {
                     Version::Old => old_visible,
                     Version::New => new_visible,
                 })
-                .and_then(|selection| selection.offsets(row, visible_len));
+                .and_then(|selection| selection.offsets(row, end))
+                .map(|r| {
+                    r.start.saturating_sub(painted.start)..r.end.saturating_sub(painted.start)
+                });
             let selection_style = HighlightStyle {
                 background_color: Some(cx.theme().accent),
                 color: Some(cx.theme().accent_foreground),
                 ..Default::default()
             };
-            let text = StyledText::new(text).with_highlights(
+            let text = StyledText::new(painted.text).with_highlights(
                 highlighted
                     .filter(|r| !r.is_empty())
                     .map(|r| (r, selection_style)),
             );
             let layout = text.layout().clone();
-            let position = move |x| CodePoint {
+            let position = move |point: Point<Pixels>| CodePoint {
                 row,
-                offset: layout.line_layout_for_index(0).map_or(0, |line| {
-                    line.unwrapped_layout
-                        .closest_index_for_x(x - layout.bounds().left())
-                        .min(visible_len)
-                }),
+                offset: painted.start
+                    + if pan.is_none() {
+                        layout
+                            .index_for_position(point)
+                            .unwrap_or_else(|index| index)
+                            .min(painted.len)
+                    } else {
+                        layout.line_layout_for_index(0).map_or(0, |line| {
+                            line.unwrapped_layout
+                                .closest_index_for_x(point.x - layout.bounds().left())
+                                .min(painted.len)
+                        })
+                    },
             };
             let click_position = position.clone();
             div()
                 .flex()
                 .items_center()
-                .h_full()
+                .min_h(PREVIEW_ROW_HEIGHT)
                 .cursor_text()
-                .whitespace_nowrap()
+                .relative()
+                .left(-painted.offset)
+                .when(pan.is_some(), |d| d.whitespace_nowrap())
+                .when(pan.is_none(), |d| {
+                    d.flex_col()
+                        .items_stretch()
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                        let point = click_position(event.position.x);
+                        let point = click_position(event.position);
                         this.selecting = true;
                         if let Some(selection) = &mut this.selection
                             && event.modifiers.shift
@@ -697,7 +665,7 @@ impl ChangesView {
                             Version::New => new_visible,
                         }
                     {
-                        let point = position(event.position.x);
+                        let point = position(event.position);
                         if selection.head != point {
                             selection.head = point;
                             cx.notify();
@@ -706,7 +674,8 @@ impl ChangesView {
                 }))
                 .child(text)
                 .into_any_element()
-        });
+        })
+        .when(preview::wrapping(cx), |cell| cell.items_start().h_auto());
         let name = describe(line);
         let action = partial && (line.old_number.is_none() || line.new_number.is_none());
         let item = action
@@ -732,7 +701,10 @@ impl ChangesView {
                 .small()
                 .ghost()
                 .px_0()
-                .h_full()
+                .when(!preview::wrapping(cx), |d| d.h_full())
+                .when(preview::wrapping(cx), |d| {
+                    d.h_auto().min_h(PREVIEW_ROW_HEIGHT).py_0()
+                })
                 .line_height(PREVIEW_ROW_HEIGHT)
                 .w_full()
                 .child(cell)
@@ -755,7 +727,7 @@ impl ChangesView {
             div()
                 .flex_1()
                 .min_w_0()
-                .h_full()
+                .when(!preview::wrapping(cx), |d| d.h_full())
                 .child(attach(button, menu))
                 .into_any_element()
         } else {
@@ -767,7 +739,7 @@ impl ChangesView {
                     .role(Role::Group)
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .when(!preview::wrapping(cx), |d| d.h_full())
                     .flex()
                     .child(cell)
                     .aria_label(name),
@@ -803,12 +775,33 @@ impl ChangesView {
 
     fn preview(&self, paired: bool, compact: bool, cx: &Context<Self>) -> AnyElement {
         let count = self.rows.get(paired).len();
+        if self.scroll.item_count() != count {
+            self.scroll
+                .reset_with_uniform_height(count, PREVIEW_ROW_HEIGHT);
+        }
+        let advance = diff_column_advance(cx);
+        let pan = (!preview::wrapping(cx)).then(|| {
+            HorizontalPan::new(
+                &self.scroll,
+                &self.x_offset,
+                advance * self.rows.max_columns as f32,
+                px(if paired { 70. } else { 122. }),
+                paired,
+            )
+        });
+        let row_pan = pan.clone();
+        let key_pan = pan.clone();
         let panel = div()
             .id("changes-preview")
             .flex_1()
             .when(!self.expanded, |panel| {
                 panel.flex_initial().when(count != 0, |panel| {
-                    panel.h(PREVIEW_ROW_HEIGHT * count + px(if compact { 2. } else { 10. }))
+                    let rows = if preview::wrapping(cx) {
+                        count.max(8)
+                    } else {
+                        count
+                    };
+                    panel.h(PREVIEW_ROW_HEIGHT * rows + px(if compact { 2. } else { 10. }))
                 })
             })
             .min_h_0()
@@ -825,7 +818,9 @@ impl ChangesView {
                     .border_1()
                     .border_color(transparent_black())
                     .focus_visible(|s| s.border_color(cx.theme().ring))
-                    .on_scroll(cx.listener(Self::scroll_preview))
+                    .when_some(pan.clone(), |panel, pan| {
+                        panel.on_scroll(move |event, w, cx| pan.wheel(event, w, cx))
+                    })
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _| this.selecting = false),
@@ -863,11 +858,8 @@ impl ChangesView {
         panel
             .relative()
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
-                let state = this.scroll.0.borrow();
-                let top = ((-state.base_handle.offset().y) / PREVIEW_ROW_HEIGHT).max(0.) as usize;
-                let page =
-                    (state.base_handle.bounds().size.height / PREVIEW_ROW_HEIGHT).max(1.) as usize;
-                drop(state);
+                let top = this.scroll.logical_scroll_top().item_ix;
+                let page = this.scroll.viewport_bounds().size.height;
                 if e.keystroke.key == "c"
                     && e.keystroke.modifiers.secondary(cx)
                     && let Some(text) = this.copy_preview(None)
@@ -914,7 +906,7 @@ impl ChangesView {
                     });
                     let item = this.scope_menu_item(scope, cx);
                     if item.is_some() || copy.is_some() {
-                        let anchor = context_menu::list_anchor(&this.scroll, top);
+                        let anchor = preview::menu_anchor(&this.scroll, top);
                         cx.stop_propagation();
                         context_menu::show(w, cx, anchor, move |mut menu, _, _| {
                             if let Some(item) = item {
@@ -928,121 +920,131 @@ impl ChangesView {
                     }
                     return;
                 }
-                let next = match e.keystroke.key.as_str() {
-                    "up" => top.saturating_sub(1),
-                    "down" => top + 1,
-                    "pageup" => top.saturating_sub(page),
-                    "pagedown" => top + page,
-                    "home" => 0,
-                    "end" => count - 1,
+                match e.keystroke.key.as_str() {
+                    "up" => this.scroll.scroll_by(-PREVIEW_ROW_HEIGHT),
+                    "down" => this.scroll.scroll_by(PREVIEW_ROW_HEIGHT),
+                    "pageup" => this.scroll.scroll_by(-page),
+                    "pagedown" => this.scroll.scroll_by(page),
+                    "home" => this.scroll.scroll_to(ListOffset::default()),
+                    "end" => this.scroll.scroll_to_end(),
+                    "left" | "right" if key_pan.is_some() => {
+                        let delta = if e.keystroke.key == "left" {
+                            -px(64.)
+                        } else {
+                            px(64.)
+                        };
+                        key_pan.as_ref().unwrap().move_by(delta, w);
+                    }
                     _ => return,
-                };
-                this.scroll
-                    .scroll_to_item_strict(next.min(count - 1), ScrollStrategy::Top);
+                }
                 cx.notify();
                 cx.stop_propagation();
             }))
             .child(
-                uniform_list(
-                    "change-diff-rows",
-                    count,
-                    cx.processor(move |this, range, _, cx| this.preview_rows(paired, range, cx)),
+                list(
+                    self.scroll.clone(),
+                    cx.processor(move |this, index, _, cx| {
+                        this.preview_row(paired, index, row_pan.as_ref(), advance, cx)
+                            .map(IntoElement::into_any_element)
+                            .unwrap_or_else(|| Empty.into_any_element())
+                    }),
                 )
                 .flex_1()
-                .min_h_0()
-                .overflow_y_hidden()
-                .track_scroll(&self.scroll),
+                .min_h_0(),
             )
             .vertical_scrollbar(&self.scroll)
+            .when_some(pan, |d, pan| d.horizontal_scrollbar(&pan))
             .into_any_element()
     }
 
-    fn preview_rows(
+    fn preview_row(
         &self,
         paired: bool,
-        range: Range<usize>,
+        i: usize,
+        horizontal: Option<&HorizontalPan>,
+        advance: Pixels,
         cx: &Context<Self>,
-    ) -> Vec<Stateful<Div>> {
-        let Some(review) = &self.review else {
-            return Vec::new();
-        };
+    ) -> Option<Stateful<Div>> {
+        let review = self.review.as_ref()?;
         let FileDiff::Text(hunks) = review.diff() else {
-            return Vec::new();
+            return None;
         };
         let partial = review.partial();
-        range
-            .filter_map(|i| {
-                let row = div()
-                    .id(("change-diff-row", i))
-                    .role(Role::Row)
-                    .aria_row_index(i)
-                    .flex()
-                    .items_center()
-                    .h(PREVIEW_ROW_HEIGHT)
-                    .line_height(PREVIEW_ROW_HEIGHT)
-                    .text_size(px(13.))
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .w_full();
-                Some(match *self.rows.get(paired).get(i)? {
-                    PreviewRow::Hunk(h) => {
-                        let title = format!(
-                            "{} {} · {}",
-                            message("changes_hunk"),
-                            h + 1,
-                            hunks[h].header
-                        );
-                        row.bg(cx.theme().muted).when_else(
-                            partial,
-                            |row| {
-                                let button = self.scope_button(
-                                    ("change-hunk", h).into(),
-                                    title.clone(),
-                                    Scope::Hunk(h),
-                                    cx,
-                                );
-                                let item = self.scope_menu_item(Scope::Hunk(h), cx);
-                                row.child(attach(button, move |menu, _, _| {
-                                    if let Some(item) = &item {
-                                        menu.item(item())
-                                    } else {
-                                        menu
-                                    }
-                                }))
-                            },
-                            |row| row.child(Label::new(title.clone()).min_w_0().truncate()),
-                        )
-                    }
-                    PreviewRow::Lines(h, a, b) => {
-                        let lines = &hunks[h].lines;
-                        if paired {
-                            row.children([(a, [true, false]), (b, [false, true])].map(
-                                |(index, numbers)| match index {
-                                    Some(index) => self.code_cell(
-                                        &lines[index],
-                                        h,
-                                        index,
-                                        numbers,
-                                        partial,
-                                        cx,
-                                    ),
-                                    None => div().flex_1().into_any_element(),
-                                },
-                            ))
-                        } else {
-                            let index = a?;
-                            row.child(self.code_cell(
-                                &lines[index],
-                                h,
-                                index,
-                                [true, true],
-                                partial,
-                                cx,
-                            ))
-                        }
-                    }
-                })
+        let pan = horizontal.map(|horizontal| {
+            let offset = horizontal.position();
+            LinePan {
+                offset: (offset > px(0.)).then_some(offset),
+                advance,
+            }
+        });
+        let row = div()
+            .id(("change-diff-row", i))
+            .role(Role::Row)
+            .aria_row_index(i)
+            .flex()
+            .items_center()
+            .min_h(PREVIEW_ROW_HEIGHT)
+            .when(!preview::wrapping(cx), |row| row.h(PREVIEW_ROW_HEIGHT))
+            .when_some(horizontal.cloned(), |row, pan| {
+                row.on_scroll(move |e, w, cx| pan.wheel(e, w, cx))
             })
-            .collect()
+            .line_height(PREVIEW_ROW_HEIGHT)
+            .text_size(px(13.))
+            .font_family(cx.theme().mono_font_family.clone())
+            .w_full();
+        Some(match *self.rows.get(paired).get(i)? {
+            PreviewRow::Hunk(h) => {
+                let title = format!(
+                    "{} {} · {}",
+                    message("changes_hunk"),
+                    h + 1,
+                    hunks[h].header
+                );
+                row.bg(cx.theme().muted).when_else(
+                    partial,
+                    |row| {
+                        let button = self.scope_button(
+                            ("change-hunk", h).into(),
+                            title.clone(),
+                            Scope::Hunk(h),
+                            cx,
+                        );
+                        let item = self.scope_menu_item(Scope::Hunk(h), cx);
+                        row.child(attach(button, move |menu, _, _| {
+                            if let Some(item) = &item {
+                                menu.item(item())
+                            } else {
+                                menu
+                            }
+                        }))
+                    },
+                    |row| row.child(Label::new(title.clone()).min_w_0().truncate()),
+                )
+            }
+            PreviewRow::Lines(h, a, b) => {
+                let lines = &hunks[h].lines;
+                if paired {
+                    row.children([(a, [true, false]), (b, [false, true])].map(
+                        |(index, numbers)| match index {
+                            Some(index) => {
+                                self.code_cell(&lines[index], (h, index), numbers, partial, pan, cx)
+                            }
+                            None => div().flex_1().into_any_element(),
+                        },
+                    ))
+                } else {
+                    let index = a?;
+                    row.child(self.code_cell(
+                        &lines[index],
+                        (h, index),
+                        [true, true],
+                        partial,
+                        pan,
+                        cx,
+                    ))
+                }
+            }
+        })
     }
 
     fn composer(&self, compact_review: bool, cx: &Context<Self>) -> AnyElement {
@@ -1341,6 +1343,7 @@ impl Render for ChangesView {
                             .disabled(!has_text)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.paired = !this.paired;
+                                this.scroll.reset(0);
                                 cx.notify();
                             })),
                     )

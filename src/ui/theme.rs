@@ -1,10 +1,13 @@
 use gpui_kit::{
-    App, Hsla, Window,
+    App, Global, Hsla, Window,
     component::{Theme, ThemeMode},
     rgb,
 };
 
-use crate::storage::{Appearance, ThemePalette};
+use crate::{
+    git::diff::FileStatus,
+    storage::{Appearance, ThemePalette},
+};
 
 pub(super) const OPTIONS: [(&str, ThemePalette); 8] = [
     ("theme_classic", ThemePalette::Classic),
@@ -16,6 +19,14 @@ pub(super) const OPTIONS: [(&str, ThemePalette); 8] = [
     ("theme_rose", ThemePalette::Rose),
     ("theme_ink", ThemePalette::Ink),
 ];
+
+struct ActivePalette(ThemePalette);
+impl Global for ActivePalette {}
+
+pub(super) fn active_palette(cx: &App) -> ThemePalette {
+    cx.try_global::<ActivePalette>()
+        .map_or(ThemePalette::default(), |palette| palette.0)
+}
 
 pub(super) struct PalettePreview {
     pub canvas: Hsla,
@@ -61,6 +72,49 @@ pub(super) fn status_colors(tone: StatusTone, dark: bool) -> (Hsla, Hsla, Hsla) 
     (rgb(bg).into(), rgb(fg).into(), rgb(border).into())
 }
 
+fn mix_rgb(base: u32, tint: u32, percent: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |result, shift| {
+        let a = (base >> shift) & 0xff;
+        let b = (tint >> shift) & 0xff;
+        result | (((a * (100 - percent) + b * percent + 50) / 100) << shift)
+    })
+}
+
+fn change_file_rgb(status: Option<FileStatus>, dark: bool, palette: &Palette) -> (u32, u32) {
+    let colors = match status {
+        Some(FileStatus::Added) => [(0xd4f4cc, 0x0c552b), (0x0e3925, 0x9bf2b5)],
+        Some(FileStatus::Deleted) => [(0xffe4e7, 0x8c202d), (0x4d222b, 0xffaeb8)],
+        Some(FileStatus::Modified) => [(0xd7edff, 0x184a91), (0x142f56, 0xafd3ff)],
+        Some(FileStatus::Renamed) => [(0xeae9ff, 0x523088), (0x35224e, 0xd9befc)],
+        Some(FileStatus::Copied) => [(0xbff5f7, 0x07595b), (0x08343a, 0x8de8e7)],
+        Some(FileStatus::TypeChanged) => [(0xffe4f4, 0x7c246d), (0x47213e, 0xf5b7e6)],
+        Some(FileStatus::Unmerged) => [(0xffedb2, 0x703c00), (0x47300f, 0xffd18c)],
+        None => [(0xe8ebee, 0x384152), (0x303237, 0xd7dde8)],
+    };
+    let mode = usize::from(dark);
+    let (bg, fg) = colors[mode];
+    let primary = palette.primary[mode];
+    let wash = if dark {
+        mix_rgb(primary, 0, 72)
+    } else {
+        mix_rgb(primary, 0xffffff, 88)
+    };
+    (
+        mix_rgb(bg, wash, 42),
+        mix_rgb(fg, palette.selected_foreground[mode], 25),
+    )
+}
+
+/// Changes tree row colors, with `None` representing an untracked file.
+pub(super) fn change_file_colors(
+    status: Option<FileStatus>,
+    dark: bool,
+    palette: ThemePalette,
+) -> (Hsla, Hsla) {
+    let (bg, fg) = change_file_rgb(status, dark, &Palette::for_theme(palette));
+    (rgb(bg).into(), rgb(fg).into())
+}
+
 const IGNORED_FILE_FOREGROUND: [u32; 2] = [0x4d355a, 0xd8c5e6];
 const HIDDEN_FILE_OPACITY: f32 = 0.8;
 const IGNORED_FILE_OPACITY: f32 = 0.82;
@@ -87,6 +141,7 @@ pub(super) fn apply(
     window: &mut Window,
     cx: &mut App,
 ) {
+    cx.set_global(ActivePalette(palette));
     let mode = match appearance {
         Appearance::System => window.appearance().into(),
         Appearance::Light => ThemeMode::Light,
@@ -343,8 +398,21 @@ impl Palette {
 mod tests {
     use super::{
         HIDDEN_FILE_OPACITY, HIDDEN_IGNORED_FILE_OPACITY, IGNORED_FILE_FOREGROUND,
-        IGNORED_FILE_OPACITY, OPTIONS, Palette, StatusTone, status_rgb,
+        IGNORED_FILE_OPACITY, OPTIONS, Palette, StatusTone, change_file_rgb, status_rgb,
     };
+    use crate::git::diff::FileStatus;
+    use std::collections::BTreeSet;
+
+    const CHANGE_FILE_STATUSES: [Option<FileStatus>; 8] = [
+        Some(FileStatus::Added),
+        Some(FileStatus::Deleted),
+        Some(FileStatus::Modified),
+        Some(FileStatus::Renamed),
+        Some(FileStatus::Copied),
+        Some(FileStatus::TypeChanged),
+        Some(FileStatus::Unmerged),
+        None,
+    ];
 
     fn channels(color: u32) -> [f64; 3] {
         [16, 8, 0].map(|shift| f64::from((color >> shift) & 0xff) / 255.0)
@@ -423,6 +491,67 @@ mod tests {
                 let l2 = luminance(channels(fg));
                 let ratio = (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05);
                 assert!(ratio >= 4.5, "{tone:?} dark={dark}: {ratio:.2}:1");
+            }
+        }
+    }
+
+    #[test]
+    fn change_statuses_do_not_share_foregrounds_or_backgrounds() {
+        for (name, palette) in OPTIONS {
+            let palette = Palette::for_theme(palette);
+            for dark in [false, true] {
+                let mut backgrounds = BTreeSet::new();
+                let mut foregrounds = BTreeSet::new();
+                for status in CHANGE_FILE_STATUSES {
+                    let (bg, fg) = change_file_rgb(status, dark, &palette);
+                    assert!(
+                        backgrounds.insert(bg),
+                        "{name}, dark={dark}, {status:?}: duplicate background"
+                    );
+                    assert!(
+                        foregrounds.insert(fg),
+                        "{name}, dark={dark}, {status:?}: duplicate foreground"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_change_status_has_its_own_pair_in_every_theme() {
+        for status in CHANGE_FILE_STATUSES {
+            for dark in [false, true] {
+                let pairs: BTreeSet<_> = OPTIONS
+                    .map(|(_, palette)| change_file_rgb(status, dark, &Palette::for_theme(palette)))
+                    .into_iter()
+                    .collect();
+                assert_eq!(pairs.len(), OPTIONS.len(), "{status:?}, dark={dark}");
+            }
+        }
+    }
+
+    #[test]
+    fn change_status_rows_have_readable_text_and_outlines_in_each_palette() {
+        for (name, palette) in OPTIONS {
+            let colors = Palette::for_theme(palette);
+            for mode in 0..2 {
+                for status in CHANGE_FILE_STATUSES {
+                    let (bg, fg) = change_file_rgb(status, mode == 1, &colors);
+                    for (color, minimum) in [
+                        (fg, 4.5),
+                        (colors.focus[mode], 3.0),
+                        (colors.primary[mode], 3.0),
+                        (colors.input[mode], 3.0),
+                    ] {
+                        let a = luminance(channels(bg));
+                        let b = luminance(channels(color));
+                        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                        assert!(
+                            ratio >= minimum,
+                            "{name}, mode {mode}, {status:?}: {ratio:.2}:1"
+                        );
+                    }
+                }
             }
         }
     }

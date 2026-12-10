@@ -1,14 +1,16 @@
 use super::*;
+use crate::git::diff::FileStatus;
 use crate::git::repository::WriteError;
-use crate::ui::changes::AdjacentChange;
 use crate::ui::context_menu::{self, attach, confirm_target, copy_item, target_item};
 use crate::ui::diff::{file_path, file_status};
+use crate::ui::theme::{StatusTone, active_palette, change_file_colors, status_colors};
 use gpui_kit::base::{Button as BaseButton, Toolbar};
 use gpui_kit::component::{
     Disableable, Selectable,
     checkbox::Checkbox,
     menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     scroll::ScrollableElement,
+    tag::Tag,
     tooltip::Tooltip,
 };
 use std::{collections::BTreeMap, ops::Range};
@@ -27,10 +29,33 @@ impl Count {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ChangeStatus {
+    Tracked(FileStatus),
+    Untracked,
+}
+
+impl ChangeStatus {
+    fn label(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Tracked(status) => file_status(status),
+            Self::Untracked => ("?", "changes_untracked"),
+        }
+    }
+
+    fn colors(self, dark: bool, palette: crate::storage::ThemePalette) -> (Hsla, Hsla) {
+        let status = match self {
+            Self::Tracked(status) => Some(status),
+            Self::Untracked => None,
+        };
+        change_file_colors(status, dark, palette)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Node {
     children: BTreeMap<OsString, Node>,
-    status: Option<&'static str>,
+    status: Option<ChangeStatus>,
     count: Count,
 }
 
@@ -40,18 +65,19 @@ impl Node {
         for side in [Side::Staged, Side::Unstaged] {
             for change in changes.files(side) {
                 let item = change.file();
-                let (count, status) = files.entry(&item.path).or_insert((
+                let status = if change.is_untracked() {
+                    ChangeStatus::Untracked
+                } else {
+                    ChangeStatus::Tracked(item.status)
+                };
+                let (count, current) = files.entry(&item.path).or_insert((
                     Count {
                         files: 1,
                         ..Default::default()
                     },
-                    "",
+                    status,
                 ));
-                *status = if change.is_untracked() {
-                    "?"
-                } else {
-                    file_status(item.status).0
-                };
+                *current = status;
                 if side == Side::Staged {
                     count.staged = 1;
                 } else {
@@ -142,7 +168,10 @@ impl Node {
                     kind: if directories {
                         Kind::Directory
                     } else {
-                        Kind::File(node.status.unwrap_or("M"))
+                        Kind::File(
+                            node.status
+                                .unwrap_or(ChangeStatus::Tracked(FileStatus::Modified)),
+                        )
                     },
                 });
                 if directories && descend {
@@ -157,7 +186,7 @@ impl Node {
 enum Kind {
     Repository,
     Directory,
-    File(&'static str),
+    File(ChangeStatus),
 }
 #[derive(Clone)]
 pub(super) struct TreeRow {
@@ -380,61 +409,7 @@ impl FolderView {
             });
         })
         .detach();
-        cx.subscribe_in(&detail, w, move |this, _, event: &AdjacentChange, w, cx| {
-            this.show_adjacent_file(i, event.previous, w, cx);
-        })
-        .detach();
         detail
-    }
-
-    fn show_adjacent_file(
-        &mut self,
-        owner: usize,
-        previous: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((current, path, _)) = &self.file else {
-            return;
-        };
-        if *current != owner || self.dashboard || self.entry != Entry::Changes {
-            return;
-        }
-        let Some(index) = self.tree_rows.iter().position(|row| {
-            row.owner == owner && row.path == *path && matches!(row.kind, Kind::File(_))
-        }) else {
-            return;
-        };
-        let is_file = |row: &TreeRow| matches!(row.kind, Kind::File(_)) && row.count.files > 0;
-        let next = if previous {
-            self.tree_rows[..index].iter().rposition(is_file)
-        } else {
-            self.tree_rows[index + 1..]
-                .iter()
-                .position(is_file)
-                .map(|i| index + 1 + i)
-        };
-        let Some(index) = next else { return };
-        let row = &self.tree_rows[index];
-        let (owner, path) = (row.owner, row.path.clone());
-        let side = if row.count.pending > 0 {
-            Side::Unstaged
-        } else {
-            Side::Staged
-        };
-        self.show_file(owner, &path, side, w, cx);
-        if self
-            .file
-            .as_ref()
-            .is_some_and(|(i, p, _)| *i == owner && *p == path)
-        {
-            self.tree_cursor = index;
-            self.tree_scroll
-                .scroll_to_item(index, ScrollStrategy::Nearest);
-            if let Some(view) = &self.members[owner].detail {
-                view.update(cx, |view, cx| view.enter_from_scroll(previous, w, cx));
-            }
-        }
     }
 
     pub(super) fn show_commit_summary(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -722,7 +697,10 @@ impl FolderView {
         menu = menu
             .item(target_item(
                 message("menu_open_files"),
-                !matches!(row.kind, Kind::File("−")),
+                !matches!(
+                    row.kind,
+                    Kind::File(ChangeStatus::Tracked(FileStatus::Deleted))
+                ),
                 view.clone(),
                 move |this, w, cx| {
                     if !this
@@ -855,6 +833,7 @@ impl FolderView {
     }
 
     fn change_rows(&self, range: Range<usize>, w: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+        let palette = active_palette(cx);
         range
             .filter_map(|n| {
                 let row = self.tree_rows.get(n)?.clone();
@@ -863,14 +842,27 @@ impl FolderView {
                 let collapsed = self.collapsed.contains(&key);
                 let selectable = row.count.files > 0;
                 let folder = !matches!(row.kind, Kind::File(_));
+                let focused = selectable && self.tree_cursor == n && self.tree_focus.is_focused(w);
+                let theme = cx.theme();
+                let file_colors = match row.kind {
+                    Kind::File(status) => Some(status.colors(theme.is_dark(), palette)),
+                    _ => None,
+                };
                 let selected = self
                     .file
                     .as_ref()
                     .is_some_and(|(owner, path, _)| *owner == row.owner && path == &row.path);
-                let title = if matches!(row.kind, Kind::Repository) {
-                    m.name.clone()
-                } else {
-                    format!("{} · {}", m.name, row.path.display())
+                let title = match row.kind {
+                    Kind::Repository => m.name.clone(),
+                    Kind::Directory => format!("{} · {}", m.name, row.path.display()),
+                    Kind::File(status) => {
+                        format!(
+                            "{} · {} · {}",
+                            m.name,
+                            row.path.display(),
+                            message(status.label().1)
+                        )
+                    }
                 };
                 let count = row.selected_count(&m.selected_files);
                 let selection_name = format!("{} · {title}", message("changes_select_files"));
@@ -890,19 +882,26 @@ impl FolderView {
                     .aria_level(row.depth + 1)
                     .aria_label(title.clone())
                     .when(selectable && folder, |d| d.aria_expanded(!collapsed))
-                    .when(
-                        selectable && self.tree_cursor == n && self.tree_focus.is_focused(w),
-                        |d| d.bg(cx.theme().accent).aria_active_descendant(),
-                    )
+                    .when(focused, |d| d.aria_active_descendant())
                     .h(px(28.))
                     .w_full()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .pl(px(6. + row.depth.min(14) as f32 * 13.))
-                    .pr_2()
-                    .when(selected, |d| d.bg(cx.theme().sidebar_accent))
-                    .when(selectable, |d| d.hover(|d| d.bg(cx.theme().accent)))
+                    .pl(px(5. + row.depth.min(14) as f32 * 13.))
+                    .pr(px(7.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .when(folder && focused, |d| d.bg(theme.accent))
+                    .when(selectable && folder, |d| d.hover(|d| d.bg(theme.accent)))
+                    .when_some(file_colors, |d, (bg, _)| {
+                        d.bg(bg)
+                            .when(focused, |d| d.border_color(theme.ring))
+                            .when(selected && !focused, |d| d.border_color(theme.primary))
+                            .when(!focused && !selected, |d| {
+                                d.hover(|d| d.border_color(theme.input))
+                            })
+                    })
                     .overflow_hidden();
                 if selectable && folder {
                     let toggle = key.clone();
@@ -932,19 +931,21 @@ impl FolderView {
                             .small()
                             .text_color(cx.theme().muted_foreground),
                     ),
-                    Kind::File(s) => line.child(
-                        div()
-                            .w(px(18.))
-                            .text_center()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if s == "−" {
-                                cx.theme().danger_foreground
-                            } else {
-                                cx.theme().primary
-                            })
-                            .child(s),
-                    ),
+                    Kind::File(status) => {
+                        let (symbol, key) = status.label();
+                        line.child(
+                            div()
+                                .id(("file-status", n))
+                                .w(px(20.))
+                                .flex_none()
+                                .text_center()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when_some(file_colors, |d, (_, fg)| d.text_color(fg))
+                                .tooltip(move |w, cx| Tooltip::new(message(key)).build(w, cx))
+                                .child(symbol),
+                        )
+                    }
                 };
                 let side = if row.count.pending > 0 {
                     Side::Unstaged
@@ -955,10 +956,9 @@ impl FolderView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(!selectable, |d| d.text_color(cx.theme().muted_foreground))
-                    .when(matches!(row.kind, Kind::File("?")), |d| {
-                        d.text_color(cx.theme().primary)
-                    })
+                    .when(!selectable, |d| d.text_color(theme.muted_foreground))
+                    .when_some(file_colors, |d, (_, fg)| d.text_color(fg))
+                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(row.label.clone());
                 line = if selectable {
                     let click = row.clone();
@@ -1011,19 +1011,20 @@ impl FolderView {
                     }
                 }
                 if row.count.staged > 0 {
-                    let status = message(if row.count.pending == 0 {
-                        "changes_staged"
+                    let (key, tone) = if row.count.pending == 0 {
+                        ("changes_staged", StatusTone::Success)
                     } else {
-                        "changes_partially_staged"
-                    });
+                        ("changes_partially_staged", StatusTone::Warning)
+                    };
+                    let status = message(key);
+                    let (bg, fg, border) = status_colors(tone, cx.theme().is_dark());
                     line = line.child(
                         div()
                             .id(("stage-status", n))
                             .role(Role::Group)
                             .aria_label(status.clone())
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(status),
+                            .flex_none()
+                            .child(Tag::custom(bg, fg, border).small().text_xs().child(status)),
                     );
                 }
                 let tree = m.tree.clone();

@@ -3,9 +3,11 @@ mod file_history;
 pub(super) mod syntax;
 
 use std::{
+    cell::Cell,
     ffi::{OsStr, OsString},
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -37,7 +39,10 @@ use gpui_kit::{
 use rust_i18n::t;
 
 use super::context_menu::{self, attach, copy_item, target_item};
-use super::{LatestGitRead, message, panel_feedback};
+use super::{
+    LatestGitRead, message, panel_feedback,
+    preview::{self, HorizontalPan},
+};
 use crate::git::{
     GitError,
     diff::{Comparison, DiffLine, Endpoint, FileChange, FileDiff, FileStatus, Hunk},
@@ -540,8 +545,7 @@ impl RangeDiffPatch {
                             result
                                 .map(|patch| {
                                     cx.new(|cx| {
-                                        let mut editor =
-                                            EditorState::new(window, cx).soft_wrap(true);
+                                        let mut editor = preview::editor(window, cx);
                                         editor.set_value(&patch, window, cx);
                                         editor
                                     })
@@ -676,11 +680,7 @@ impl Document {
                     return Err(GitError::Cancelled);
                 }
                 let i = doc.lines.len();
-                let columns =
-                    line.content.len() + 3 * line.content.iter().filter(|&&b| b == b'\t').count();
-                doc.max_columns = doc
-                    .max_columns
-                    .max(columns + usize::from(line.no_newline) * 4);
+                doc.max_columns = doc.max_columns.max(display_columns(&line));
                 doc.unified.push(Row::Lines(
                     line.old_number.map(|_| i),
                     line.new_number.map(|_| i),
@@ -856,8 +856,8 @@ pub(super) struct DiffView {
     expand_focus: FocusHandle,
     endpoint_focus: [FocusHandle; 2],
     files_scroll: UniformListScrollHandle,
-    row_scroll: UniformListScrollHandle,
-    x_offset: Option<Pixels>,
+    row_scroll: ListState,
+    x_offset: Rc<Cell<Pixels>>,
 }
 
 impl EventEmitter<DiffEvent> for DiffView {}
@@ -870,6 +870,7 @@ impl Drop for DiffView {
 
 impl DiffView {
     pub(super) fn new(tree: Worktree, cx: &mut Context<Self>) -> Self {
+        preview::observe_wrapping(cx, |this| this.row_scroll.remeasure());
         Self {
             tree,
             inspection: None,
@@ -896,8 +897,8 @@ impl DiffView {
             expand_focus: cx.focus_handle(),
             endpoint_focus: [cx.focus_handle(), cx.focus_handle()],
             files_scroll: UniformListScrollHandle::new(),
-            row_scroll: UniformListScrollHandle::new(),
-            x_offset: None,
+            row_scroll: preview::rows(),
+            x_offset: Rc::default(),
         }
     }
 
@@ -1031,8 +1032,8 @@ impl DiffView {
                 let old_selection = view.selected.map(|i| &view.files[i].path);
                 let new_selection = selected.map(|i| &files[i].path);
                 if old_selection != new_selection {
-                    view.x_offset = None;
-                    view.row_scroll = UniformListScrollHandle::new();
+                    view.x_offset.set(px(0.));
+                    view.row_scroll = preview::rows();
                 }
                 let cursor = view
                     .files
@@ -1143,8 +1144,8 @@ impl DiffView {
             move |running| read_file(&comparison, &file, running),
             move |view, body, cx| {
                 if reset_scroll {
-                    view.x_offset = None;
-                    view.row_scroll = UniformListScrollHandle::new();
+                    view.x_offset.set(px(0.));
+                    view.row_scroll = preview::rows();
                 }
                 view.selected = Some(index);
                 view.body = body;
@@ -1707,12 +1708,14 @@ impl DiffView {
         if previous != (preference && fits)
             && let Body::Text(doc, _) = &self.body
         {
-            let top =
-                ((-self.row_scroll.0.borrow().base_handle.offset().y) / px(20.)).max(0.) as usize;
-            if let Some(row) = doc.row_in_layout(top, previous) {
-                self.row_scroll
-                    .scroll_to_item_strict(row, ScrollStrategy::Top);
-            }
+            let top = self.row_scroll.logical_scroll_top().item_ix;
+            let anchor = doc.row_in_layout(top, previous).unwrap_or(0);
+            self.row_scroll
+                .reset_with_uniform_height(doc.rows(preference && fits).len(), px(20.));
+            self.row_scroll.scroll_to(ListOffset {
+                item_ix: anchor,
+                offset_in_item: px(0.),
+            });
         }
         self.paired = preference;
         self.fits_pair = fits;
@@ -1773,12 +1776,10 @@ fn line_source(line: &DiffLine) -> String {
     String::from_utf8_lossy(&line.content).replace('\t', "    ")
 }
 
-fn line_text(line: &DiffLine) -> String {
-    let mut text = line_source(line);
-    if line.no_newline {
-        text.push_str("  ⏎̸");
-    }
-    text
+pub(super) fn display_columns(line: &DiffLine) -> usize {
+    line.content.len()
+        + 3 * line.content.iter().filter(|&&b| b == b'\t').count()
+        + usize::from(line.no_newline) * 4
 }
 
 pub(super) fn line_excerpt(text: &str) -> String {
@@ -1791,26 +1792,55 @@ pub(super) fn line_excerpt(text: &str) -> String {
 
 #[derive(Clone, Copy)]
 pub(super) struct LinePan {
-    offset: Option<Pixels>,
-    advance: Pixels,
+    pub(super) offset: Option<Pixels>,
+    pub(super) advance: Pixels,
 }
 
-fn paint_line(line: &DiffLine, pan: Option<LinePan>) -> (String, Pixels) {
-    let Some(pan) = pan else {
-        return (line_excerpt(&line_text(line)), px(0.));
-    };
-    let offset = pan.offset.unwrap_or(px(0.));
+pub(super) struct PaintedLine {
+    pub(super) text: String,
+    pub(super) offset: Pixels,
+    pub(super) start: usize,
+    pub(super) len: usize,
+}
+
+pub(super) fn paint_line(line: &DiffLine, pan: Option<LinePan>) -> PaintedLine {
+    let offset = pan.and_then(|pan| pan.offset).unwrap_or(px(0.));
     let bytes = &line.content;
-    if bytes.len() <= LONG_LINE_BYTES {
-        return (line_text(line), offset);
+    if pan.is_none() || bytes.len() <= LONG_LINE_BYTES {
+        let mut text = line_source(line);
+        let len = text.len();
+        if line.no_newline {
+            text.push_str("  ⏎̸");
+        }
+        return PaintedLine {
+            text,
+            offset,
+            start: 0,
+            len,
+        };
     }
+    let pan = pan.unwrap();
     if !bytes.iter().all(|b| (b' '..=b'~').contains(b)) {
-        let text = line_text(line);
+        let mut text = line_source(line);
         // Keep the exact glyph layout after the first pan so returning left can reuse it.
-        return if pan.offset.is_none() {
-            (line_excerpt(&text), offset)
-        } else {
-            (text, offset)
+        if pan.offset.is_none() && text.len() > LONG_LINE_BYTES {
+            text = line_excerpt(&text);
+            return PaintedLine {
+                len: text.len() - '…'.len_utf8(),
+                text,
+                offset,
+                start: 0,
+            };
+        }
+        let len = text.len();
+        if line.no_newline {
+            text.push_str("  ⏎̸");
+        }
+        return PaintedLine {
+            text,
+            offset,
+            start: 0,
+            len,
         };
     }
 
@@ -1822,10 +1852,15 @@ fn paint_line(line: &DiffLine, pan: Option<LinePan>) -> (String, Pixels) {
     if end == bytes.len() && line.no_newline {
         text.push_str("  ⏎̸");
     }
-    (text, offset - pan.advance * start as f32)
+    PaintedLine {
+        text,
+        offset: offset - pan.advance * start as f32,
+        start,
+        len: end - start,
+    }
 }
 
-fn diff_column_advance(cx: &App) -> Pixels {
+pub(super) fn diff_column_advance(cx: &App) -> Pixels {
     let text = cx.text_system();
     let font = text.resolve_font(&font(cx.theme().mono_font_family.clone()));
     text.advance(font, px(13.), '0')
@@ -1858,14 +1893,26 @@ pub(super) fn line_cell(
     cx: &App,
 ) -> Div {
     line_cell_with_code(line, numbers, cx, |line| {
-        let (text, offset) = paint_line(line, pan);
+        let painted = paint_line(line, pan);
+        let visible = painted.start..(painted.start + painted.len);
+        let highlights = highlights.into_iter().filter_map(move |(range, style)| {
+            let start = range.start.max(visible.start);
+            let end = range.end.min(visible.end);
+            (start < end).then(|| (start - visible.start..end - visible.start, style))
+        });
         div()
+            .w_full()
+            .min_w_0()
             .relative()
-            .left(-offset)
-            .whitespace_nowrap()
-            .child(StyledText::new(text).with_highlights(highlights))
+            .left(-painted.offset)
+            .when(pan.is_some(), |d| d.whitespace_nowrap())
+            .when(pan.is_none(), |d| {
+                d.flex().flex_col().items_stretch().whitespace_normal()
+            })
+            .child(StyledText::new(painted.text).with_highlights(highlights))
             .into_any_element()
     })
+    .when(pan.is_none(), |d| d.items_start().h_auto())
 }
 
 pub(super) fn line_cell_with_code(
@@ -1987,17 +2034,34 @@ impl DiffView {
                     .text_color(cx.theme().muted_foreground),
             );
         }
-        let code = uniform_list(
-            "diff-lines",
-            count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+        if self.row_scroll.item_count() != count {
+            self.row_scroll.reset_with_uniform_height(count, px(20.));
+        }
+        let advance = diff_column_advance(cx);
+        let horizontal = (!preview::wrapping(cx)).then(|| {
+            HorizontalPan::new(
+                &self.row_scroll,
+                &self.x_offset,
+                advance * doc.max_columns as f32,
+                px(if paired { 70. } else { 122. }),
+                paired,
+            )
+        });
+        let row_horizontal = horizontal.clone();
+        let key_horizontal = horizontal.clone();
+        let code = list(
+            self.row_scroll.clone(),
+            cx.processor(move |this, i, _, cx| {
                 let Body::Text(doc, highlights) = &this.body else {
-                    return Vec::new();
+                    return Empty.into_any_element();
                 };
                 let dark = cx.theme().is_dark();
-                let pan = Some(LinePan {
-                    offset: this.x_offset,
-                    advance: diff_column_advance(cx),
+                let pan = row_horizontal.as_ref().map(|horizontal| {
+                    let offset = horizontal.position();
+                    LinePan {
+                        offset: (offset > px(0.)).then_some(offset),
+                        advance,
+                    }
                 });
                 let paint = |side: usize, row: Option<usize>| {
                     highlights
@@ -2007,75 +2071,70 @@ impl DiffView {
                         .flatten()
                         .map(move |span| span.style(dark))
                 };
-                range
-                    .filter_map(|i| {
-                        let row = *doc.rows(paired).get(i)?;
-                        let mut view = div()
-                            .id(("diff-line", i))
-                            .role(Role::Row)
-                            .aria_row_index(i)
-                            .flex()
-                            .w_full()
-                            .h(px(20.))
-                            .line_height(px(20.))
-                            .text_size(px(13.))
-                            .whitespace_nowrap()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .overflow_hidden();
-                        match row {
-                            Row::Hunk(h) => {
-                                let header = doc.headers[h].clone();
-                                view = view
-                                    .bg(cx.theme().muted)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .px_2()
-                                    .aria_label(header.clone())
-                                    .child(header);
-                            }
-                            Row::Lines(a, b) => {
-                                let left = a.map(|n| &doc.lines[n]);
-                                let right = b.map(|n| &doc.lines[n]);
-                                let mut labels = Vec::new();
-                                if let Some(l) = left {
-                                    labels.push(describe(l));
-                                }
-                                if b != a
-                                    && let Some(r) = right
-                                {
-                                    labels.push(describe(r));
-                                }
-                                view = view.aria_label(labels.join(" / "));
-                                if paired {
-                                    view = view
-                                        .child(line_cell(left, [true, false], pan, paint(0, a), cx))
-                                        .child(Separator::vertical().w(px(1.)))
-                                        .child(line_cell(
-                                            right,
-                                            [false, true],
-                                            pan,
-                                            paint(1, b),
-                                            cx,
-                                        ));
-                                } else {
-                                    view = view.child(line_cell(
-                                        left.or(right),
-                                        [true, true],
-                                        pan,
-                                        paint(usize::from(b.is_some()), b.or(a)),
-                                        cx,
-                                    ));
-                                }
-                            }
-                        }
-                        let doc = doc.clone();
-                        Some(attach(view, move |menu, _, _| {
-                            menu.item(copy_item(message("menu_copy_text"), doc.row_text(row)))
-                        }))
+                let Some(row) = doc.rows(paired).get(i).copied() else {
+                    return Empty.into_any_element();
+                };
+                let mut view = div()
+                    .id(("diff-line", i))
+                    .role(Role::Row)
+                    .aria_row_index(i)
+                    .flex()
+                    .w_full()
+                    .min_h(px(20.))
+                    .when(pan.is_some(), |row| row.h(px(20.)).whitespace_nowrap())
+                    .when_some(row_horizontal.clone(), |row, pan| {
+                        row.on_scroll(move |e, w, cx| pan.wheel(e, w, cx))
                     })
-                    .collect()
+                    .line_height(px(20.))
+                    .text_size(px(13.))
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .overflow_hidden();
+                match row {
+                    Row::Hunk(h) => {
+                        let header = doc.headers[h].clone();
+                        view = view
+                            .bg(cx.theme().muted)
+                            .text_color(cx.theme().muted_foreground)
+                            .px_2()
+                            .aria_label(header.clone())
+                            .child(header);
+                    }
+                    Row::Lines(a, b) => {
+                        let left = a.map(|n| &doc.lines[n]);
+                        let right = b.map(|n| &doc.lines[n]);
+                        let mut labels = Vec::new();
+                        if let Some(l) = left {
+                            labels.push(describe(l));
+                        }
+                        if b != a
+                            && let Some(r) = right
+                        {
+                            labels.push(describe(r));
+                        }
+                        view = view.aria_label(labels.join(" / "));
+                        if paired {
+                            view = view
+                                .child(line_cell(left, [true, false], pan, paint(0, a), cx))
+                                .child(Separator::vertical().w(px(1.)))
+                                .child(line_cell(right, [false, true], pan, paint(1, b), cx));
+                        } else {
+                            view = view.child(line_cell(
+                                left.or(right),
+                                [true, true],
+                                pan,
+                                paint(usize::from(b.is_some()), b.or(a)),
+                                cx,
+                            ));
+                        }
+                    }
+                }
+                let doc = doc.clone();
+                attach(view, move |menu, _, _| {
+                    menu.item(copy_item(message("menu_copy_text"), doc.row_text(row)))
+                })
+                .into_any_element()
             }),
         )
-        .track_scroll(&self.row_scroll)
         .flex_1()
         .min_h_0();
         div()
@@ -2092,29 +2151,18 @@ impl DiffView {
             .border_1()
             .border_color(transparent_black())
             .focus_visible(|s| s.border_color(cx.theme().ring))
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                let d = e.delta.pixel_delta(px(20.));
-                let delta = if e.modifiers.shift && d.x == px(0.) {
-                    d.y
-                } else {
-                    d.x
-                };
-                if delta != px(0.) {
-                    this.pan(-delta, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .when_some(horizontal.clone(), |d, pan| {
+                d.on_scroll(move |e, w, cx| pan.wheel(e, w, cx))
+            })
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
-                let state = this.row_scroll.0.borrow();
-                let top = ((-state.base_handle.offset().y) / px(20.)).max(0.) as usize;
-                let page = (state.base_handle.bounds().size.height / px(20.)).max(1.) as usize;
-                drop(state);
+                let top = this.row_scroll.logical_scroll_top().item_ix;
+                let page = this.row_scroll.viewport_bounds().size.height;
                 if context_menu::is_trigger(e) {
                     if let Body::Text(doc, _) = &this.body
                         && let Some(row) = doc.rows(paired).get(top)
                     {
                         let text = doc.row_text(*row);
-                        let anchor = context_menu::list_anchor(&this.row_scroll, top);
+                        let anchor = preview::menu_anchor(&this.row_scroll, top);
                         cx.stop_propagation();
                         context_menu::show(w, cx, anchor, move |menu, _, _| {
                             menu.item(copy_item(message("menu_copy_text"), text))
@@ -2122,29 +2170,23 @@ impl DiffView {
                     }
                     return;
                 }
-                let next = match e.keystroke.key.as_str() {
-                    "up" => top.saturating_sub(1),
-                    "down" => top + 1,
-                    "pageup" => top.saturating_sub(page),
-                    "pagedown" => top + page,
-                    "home" => 0,
-                    "end" => count.saturating_sub(1),
-                    "left" | "right" => {
-                        this.pan(
-                            if e.keystroke.key == "left" {
-                                -px(64.)
-                            } else {
-                                px(64.)
-                            },
-                            cx,
-                        );
-                        cx.stop_propagation();
-                        return;
+                match e.keystroke.key.as_str() {
+                    "up" => this.row_scroll.scroll_by(-px(20.)),
+                    "down" => this.row_scroll.scroll_by(px(20.)),
+                    "pageup" => this.row_scroll.scroll_by(-page),
+                    "pagedown" => this.row_scroll.scroll_by(page),
+                    "home" => this.row_scroll.scroll_to(ListOffset::default()),
+                    "end" => this.row_scroll.scroll_to_end(),
+                    "left" | "right" if key_horizontal.is_some() => {
+                        let delta = if e.keystroke.key == "left" {
+                            -px(64.)
+                        } else {
+                            px(64.)
+                        };
+                        key_horizontal.as_ref().unwrap().move_by(delta, w);
                     }
                     _ => return,
-                };
-                this.row_scroll
-                    .scroll_to_item_strict(next.min(count.saturating_sub(1)), ScrollStrategy::Top);
+                }
                 cx.notify();
                 cx.stop_propagation();
             }))
@@ -2157,28 +2199,10 @@ impl DiffView {
                     .flex_1()
                     .min_h_0()
                     .child(code)
-                    .vertical_scrollbar(&self.row_scroll),
+                    .vertical_scrollbar(&self.row_scroll)
+                    .when_some(horizontal, |d, pan| d.horizontal_scrollbar(&pan)),
             )
             .into_any_element()
-    }
-
-    fn pan(&mut self, delta: Pixels, cx: &mut Context<Self>) {
-        if let Body::Text(doc, _) = &self.body {
-            let width = self.row_scroll.0.borrow().base_handle.bounds().size.width;
-            let code_width = if self.paired && self.fits_pair {
-                width / 2. - px(70.)
-            } else {
-                width - px(122.)
-            };
-            let advance = diff_column_advance(cx);
-            let limit = (advance * doc.max_columns as f32 - code_width).max(px(0.));
-            let offset = self.x_offset.unwrap_or(px(0.));
-            let next = (offset + delta).clamp(px(0.), limit);
-            if next != offset {
-                self.x_offset = Some(next);
-                cx.notify();
-            }
-        }
     }
 }
 
@@ -2371,10 +2395,11 @@ mod tests {
                 advance: px(8.),
             })
         };
-        let (middle, offset) = paint_line(&line, pan(Some(px(120_000.))));
-        assert_eq!(middle.len(), super::PAINT_LINE_BYTES);
-        assert_eq!(offset, px(64.));
-        let (end, _) = paint_line(&line, pan(Some(px(240_000.))));
+        let middle = paint_line(&line, pan(Some(px(120_000.))));
+        assert_eq!(middle.text.len(), super::PAINT_LINE_BYTES);
+        assert_eq!(middle.offset, px(64.));
+        assert_eq!(middle.start, 14_992);
+        let end = paint_line(&line, pan(Some(px(240_000.)))).text;
         assert_eq!(end, "aaaaaaaamarker  ⏎̸");
         assert_eq!(
             Document {
@@ -2395,9 +2420,10 @@ mod tests {
             new_number: Some(1),
             no_newline: false,
         };
-        assert_eq!(paint_line(&unicode_line, pan(None)).0, prefix);
-        assert_eq!(paint_line(&unicode_line, pan(Some(px(64.)))).0, unicode);
-        assert_eq!(paint_line(&unicode_line, pan(Some(px(0.)))).0, unicode);
+        assert_eq!(paint_line(&unicode_line, None).text, unicode);
+        assert_eq!(paint_line(&unicode_line, pan(None)).text, prefix);
+        assert_eq!(paint_line(&unicode_line, pan(Some(px(64.)))).text, unicode);
+        assert_eq!(paint_line(&unicode_line, pan(Some(px(0.)))).text, unicode);
     }
 
     #[test]

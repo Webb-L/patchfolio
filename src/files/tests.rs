@@ -25,7 +25,8 @@ fn oversized_text_uses_a_bounded_read_only_preview() {
         panic!("a long line should not reach the editor");
     };
     assert!(excerpt.starts_with("开头 "));
-    assert_eq!(excerpt.chars().count(), 240);
+    assert!(excerpt.chars().count() > 240);
+    assert!(excerpt.len() <= 8 * 1024);
     assert!(scope.text(path).unwrap().is_none());
 
     let path = Path::new("large.log");
