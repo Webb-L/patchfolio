@@ -782,6 +782,9 @@ changes_staged:
 changes_partially_staged:
   en: "Partially staged"
   zh-CN: "部分暂存"
+changes_untracked:
+  en: "Untracked"
+  zh-CN: "未跟踪"
 changes_select_files:
   en: "Select"
   zh-CN: "选择"
