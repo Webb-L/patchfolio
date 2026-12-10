@@ -3,8 +3,12 @@ use crate::storage::{AppSettings, Appearance, Language, ThemePalette};
 use gpui_kit::{
     base::{Link, Radio, RadioGroup},
     component::{
-        ActiveTheme, Icon, IconName, Sizable, button::Button, label::Label, menu::PopupMenuItem,
+        ActiveTheme, Icon, IconName, Sizable,
+        button::{Button, ButtonVariants},
+        label::Label,
+        menu::PopupMenuItem,
         scroll::ScrollableElement,
+        tooltip::Tooltip,
     },
     prelude::*,
     *,
@@ -47,6 +51,19 @@ impl Workspace {
             |radio, label, _, selected| preference_segment(radio, label, selected, cx),
             cx,
         );
+        let preview_wrap = self
+            .preference_choices(
+                "preview_wrap",
+                Preference {
+                    options: [("preview_wrap_on", true), ("preview_wrap_off", false)],
+                    selected: |settings| settings.preview_wrap,
+                    apply: |settings, value| settings.preview_wrap = value,
+                },
+                None,
+                |radio, label, _, selected| preference_segment(radio, label, selected, cx),
+                cx,
+            )
+            .tooltip(|w, cx| Tooltip::new(message("preview_wrap_details")).build(w, cx));
         let appearance = self.preference_choices(
             "settings_color_mode",
             Preference {
@@ -108,7 +125,8 @@ impl Workspace {
                                 "project_window_setting",
                                 wide,
                                 project_window,
-                            )),
+                            ))
+                            .child(preference_row("preview_wrap", wide, preview_wrap)),
                     )
                     .child(
                         settings_section("appearance", cx)
@@ -122,8 +140,8 @@ impl Workspace {
                                     .child(palettes),
                             ),
                     )
-                    .child(self.credentials_settings(cx))
-                    .child(about_settings(cx)),
+                    .child(self.credentials_settings(wide, cx))
+                    .child(about_settings(wide, cx)),
             )
     }
 
@@ -164,15 +182,7 @@ impl Workspace {
             .when_else(
                 tile_columns.is_some(),
                 |group| group.gap_2(),
-                |group| {
-                    group
-                        .gap_1()
-                        .rounded(px(6.))
-                        .p_0p5()
-                        .border_1()
-                        .border_color(cx.theme().input)
-                        .bg(cx.theme().muted)
-                },
+                |group| preference_frame(group.gap_1().p_0p5(), cx),
             )
             .children(
                 options
@@ -207,7 +217,7 @@ impl Workspace {
         })
     }
 
-    fn credentials_settings(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn credentials_settings(&self, wide: bool, cx: &Context<Self>) -> impl IntoElement {
         let count = crate::git::credentials::session_account_count();
         let https: SharedString = if count == 0 {
             message("credentials_settings_summary_none")
@@ -225,115 +235,115 @@ impl Workspace {
             .into(),
             None => message("credentials_ssh_system_default"),
         };
-        settings_section("credentials_dialog_title", cx).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(Label::new(https).whitespace_normal())
-                        .child(Label::new(ssh).whitespace_normal()),
-                )
-                .child(
-                    Button::new("settings-manage-credentials")
-                        .outline()
-                        .icon(assets::IconName::KeyRound)
-                        .label(message("credentials_settings_manage"))
-                        .on_click(cx.listener(|this, _, w, cx| this.open_credentials(w, cx))),
-                ),
-        )
-    }
-}
-
-fn about_settings(cx: &App) -> impl IntoElement {
-    let repository = env!("CARGO_PKG_REPOSITORY");
-    let repository_label = message("about_repository");
-    let ring = cx.theme().ring;
-    settings_section("about_patchfolio", cx).child(
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap_3()
+        let status = |value| preference_value(Label::new(value).min_w_0().whitespace_normal(), cx);
+        settings_section("credentials_dialog_title", cx)
+            .child(preference_row("credentials_tab_https", wide, status(https)))
+            .child(preference_row("credentials_tab_ssh", wide, status(ssh)))
             .child(
                 div()
                     .flex()
-                    .items_start()
-                    .min_w_0()
-                    .gap_3()
-                    .child(img(icons::APP_ICON_PATH).size_8().flex_none())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_x_4()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(Label::new(t!(
-                                        "about_version",
-                                        version = env!("CARGO_PKG_VERSION")
-                                    )))
-                                    .child(Label::new(t!(
-                                        "about_license",
-                                        license = env!("CARGO_PKG_LICENSE")
-                                    ))),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(Label::new(repository_label.clone()))
-                                    .child(
-                                        Link::new("about-repository")
-                                            .href(repository)
-                                            .open_with(|url, _, _, cx| cx.open_url(url))
-                                            .accessibility_label(format!(
-                                                "{repository_label} {repository}"
-                                            ))
-                                            .cursor_pointer()
-                                            .underline()
-                                            .text_color(cx.theme().link)
-                                            .rounded(px(4.))
-                                            .px_1()
-                                            .min_h_8()
-                                            .flex()
-                                            .items_center()
-                                            .border_1()
-                                            .border_color(transparent_black())
-                                            .focus_visible(move |style| {
-                                                preference_focus(style, ring)
-                                            })
-                                            .child(repository),
-                                    ),
-                            ),
-                    ),
+                    .when(wide, |d| d.justify_end())
+                    .child(settings_control(
+                        wide,
+                        preference_frame(div().p_0p5(), cx).child(
+                            Button::new("settings-manage-credentials")
+                                .ghost()
+                                .w_full()
+                                .min_h_8()
+                                .icon(assets::IconName::KeyRound)
+                                .label(message("credentials_settings_manage"))
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.open_credentials(w, cx)),
+                                ),
+                        ),
+                    )),
             )
-            .when_some(crate::release_notifications::releases_page(), |row, url| {
-                row.child(
-                    Button::new("about-releases")
-                        .outline()
-                        .label(message("about_releases"))
-                        .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+    }
+}
+
+fn about_settings(wide: bool, cx: &App) -> impl IntoElement {
+    let repository = env!("CARGO_PKG_REPOSITORY");
+    let releases = crate::release_notifications::releases_page();
+    settings_section("about_patchfolio", cx).child(settings_row(
+        "about-details",
+        wide,
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(img(icons::APP_ICON_PATH).size_8().flex_none())
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Patchfolio")),
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(preference_value(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_1()
+                    .child(Label::new(t!(
+                        "about_version",
+                        version = env!("CARGO_PKG_VERSION")
+                    )))
+                    .child(Label::new(t!(
+                        "about_license",
+                        license = env!("CARGO_PKG_LICENSE")
+                    ))),
+                cx,
+            ))
+            .child(
+                preference_frame(
+                    div()
+                        .grid()
+                        .grid_cols(if releases.is_some() { 2 } else { 1 })
+                        .gap_1()
+                        .p_0p5(),
+                    cx,
                 )
-            }),
-    )
+                .child(about_link(
+                    "about-repository",
+                    "about_repository",
+                    repository,
+                    cx,
+                ))
+                .when_some(releases, |row, url| {
+                    row.child(about_link(
+                        "about-releases",
+                        "about_releases",
+                        url.as_str(),
+                        cx,
+                    ))
+                }),
+            ),
+    ))
+}
+
+fn about_link(id: &'static str, title: &'static str, url: &str, cx: &App) -> Link {
+    let ring = cx.theme().ring;
+    let hover = cx.theme().accent;
+    let url = SharedString::from(url.to_owned());
+    let title = message(title);
+    Link::new(id)
+        .href(url.clone())
+        .open_with(|url, _, _, cx| cx.open_url(url))
+        .accessibility_label(title.clone())
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .rounded(px(4.))
+        .px_1()
+        .min_h_8()
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w_0()
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |style| preference_focus(style, ring))
+        .tooltip(move |w, cx| Tooltip::new(url.clone()).build(w, cx))
+        .child(div().min_w_0().text_center().child(title))
 }
 
 fn settings_section(key: &'static str, cx: &App) -> Stateful<Div> {
@@ -361,6 +371,15 @@ fn settings_section(key: &'static str, cx: &App) -> Stateful<Div> {
 }
 
 fn preference_row(key: &'static str, wide: bool, controls: impl IntoElement) -> impl IntoElement {
+    settings_row(key, wide, Label::new(message(key)), controls)
+}
+
+fn settings_row(
+    key: &'static str,
+    wide: bool,
+    label: impl IntoElement,
+    controls: impl IntoElement,
+) -> Stateful<Div> {
     div()
         .id(key)
         .flex()
@@ -370,13 +389,33 @@ fn preference_row(key: &'static str, wide: bool, controls: impl IntoElement) -> 
             |row| row.items_center().justify_between(),
             |row| row.flex_col(),
         )
-        .child(Label::new(message(key)))
-        .child(
-            div()
-                .w_full()
-                .when(wide, |control| control.w(px(408.)).flex_none())
-                .child(controls),
-        )
+        .child(label)
+        .child(settings_control(wide, controls))
+}
+
+fn settings_control(wide: bool, controls: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .when(wide, |control| control.w(px(408.)).flex_none())
+        .child(controls)
+}
+
+fn preference_frame<S: Styled>(element: S, cx: &App) -> S {
+    element
+        .rounded(px(6.))
+        .border_1()
+        .border_color(cx.theme().input)
+        .bg(cx.theme().muted)
+}
+
+fn preference_value(value: impl IntoElement, cx: &App) -> Div {
+    preference_frame(div(), cx)
+        .flex()
+        .items_center()
+        .min_h(px(38.))
+        .px_3()
+        .py_1()
+        .child(value)
 }
 
 fn preference_segment(radio: Radio, label: SharedString, selected: bool, cx: &App) -> Radio {

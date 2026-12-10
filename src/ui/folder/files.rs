@@ -293,7 +293,7 @@ impl FolderView {
         }
         let markdown_focus = cx.focus_handle();
         let editor = cx.new(|cx| {
-            let mut editor = EditorState::new(w, cx)
+            let mut editor = crate::ui::preview::editor(w, cx)
                 .line_number(true)
                 .context_menu(false);
             editor.set_selection_focus(Some(markdown_focus.clone()), cx);
@@ -1571,6 +1571,7 @@ impl FolderView {
         if doc.original().is_none() {
             return self.file_preview_panel(doc, toolbar, detached, cx);
         }
+        let markdown = markdown::markdown_path(&doc.path);
         toolbar = toolbar
             .child(
                 Button::new("files-save")
@@ -1628,7 +1629,6 @@ impl FolderView {
                 ),
             self.editor_menu(readonly, cx),
         );
-        let markdown = markdown::markdown_path(&doc.path);
         div()
             .id("files-document")
             .flex()
@@ -1686,36 +1686,41 @@ impl FolderView {
                 toolbar = self.image_zoom_toolbar(toolbar, *size, cx);
                 self.image_viewport(image, *size, cx)
             }
-            DocumentContent::Large(excerpt, location) => v_flex()
-                .flex_1()
-                .min_h_0()
-                .p_4()
-                .gap_2()
-                .child(Label::new(match location {
-                    Some((line, column)) => {
-                        format!("{} · {line}:{column}", message("files_large_match")).into()
-                    }
-                    None if excerpt.is_some() => message("files_large_excerpt"),
-                    None => message("files_large_preview"),
-                }))
-                .when_some(excerpt.as_ref(), |pane, text| {
-                    pane.child(
-                        div()
-                            .id("files-text-excerpt")
-                            .min_h_0()
-                            .flex_1()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .children(text.lines().map(|line| {
-                                div().whitespace_nowrap().child(if line.is_empty() {
-                                    " ".to_owned()
-                                } else {
-                                    line.to_owned()
-                                })
-                            }))
-                            .overflow_scrollbar(),
-                    )
-                })
-                .into_any_element(),
+            DocumentContent::Large(excerpt, location) => {
+                let wrap = crate::ui::preview::wrapping(cx);
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .gap_2()
+                    .child(Label::new(match location {
+                        Some((line, column)) => {
+                            format!("{} · {line}:{column}", message("files_large_match")).into()
+                        }
+                        None if excerpt.is_some() => message("files_large_excerpt"),
+                        None => message("files_large_preview"),
+                    }))
+                    .when_some(excerpt.as_ref(), |pane, text| {
+                        pane.child(
+                            div()
+                                .id("files-text-excerpt")
+                                .min_h_0()
+                                .flex_1()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .children(text.lines().map(|line| {
+                                    div().when(!wrap, |row| row.whitespace_nowrap()).child(
+                                        if line.is_empty() {
+                                            " ".to_owned()
+                                        } else {
+                                            line.to_owned()
+                                        },
+                                    )
+                                }))
+                                .overflow_scrollbar(),
+                        )
+                    })
+                    .into_any_element()
+            }
             DocumentContent::External(key) => div()
                 .p_4()
                 .child(Label::new(message(key)))

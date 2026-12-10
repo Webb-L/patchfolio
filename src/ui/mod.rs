@@ -8,6 +8,7 @@ mod folder;
 mod history;
 mod icons;
 mod organization;
+mod preview;
 mod project_window;
 mod release_notifications;
 mod repository_actions;
@@ -23,7 +24,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         empty::Empty as EmptyState,
         h_flex,
-        input::{Editor, EditorState},
+        input::Editor,
         label::Label,
         menu::{DropdownMenu, PopupMenuItem},
         scroll::ScrollableElement,
@@ -189,7 +190,7 @@ fn dismissible_notice(
                 .small()
                 .on_click(move |_, window, cx| {
                     let detail = cx.new(|cx| {
-                        let mut editor = EditorState::new(window, cx).soft_wrap(true);
+                        let mut editor = preview::editor(window, cx);
                         editor.set_value(text.as_str(), window, cx);
                         editor
                     });
@@ -337,11 +338,14 @@ impl Workspace {
         let initial = settings.read(cx);
         let mut language = initial.language_preference;
         let mut theme = (initial.appearance, initial.theme_palette);
+        let mut wrap = initial.preview_wrap;
+        preview::set_wrapping(wrap, cx);
         theme::apply(theme.0, theme.1, window, cx);
         cx.observe_in(&settings, window, move |this, settings, w, cx| {
             let settings = settings.read(cx);
             let next_language = settings.language_preference;
             let next_theme = (settings.appearance, settings.theme_palette);
+            let next_wrap = settings.preview_wrap;
             if language != next_language {
                 language = next_language;
                 if let Some(folder) = &this.folder {
@@ -351,6 +355,11 @@ impl Workspace {
             if theme != next_theme {
                 theme = next_theme;
                 theme::apply(theme.0, theme.1, w, cx);
+            }
+            if wrap != next_wrap {
+                wrap = next_wrap;
+                preview::set_wrapping(wrap, cx);
+                w.refresh();
             }
             cx.notify();
         })

@@ -1,8 +1,15 @@
 use super::*;
-use crate::files::{ReplacePreview, SearchMode};
+use crate::{
+    files::{ReplacePreview, SearchMode},
+    ui::{
+        diff::diff_column_advance,
+        preview::{self, HorizontalPan},
+    },
+};
 use gpui_kit::component::{
     Selectable, checkbox::Checkbox, scroll::ScrollableElement, tooltip::Tooltip,
 };
+use std::{cell::Cell, rc::Rc};
 
 const MAX_SEARCH_HITS: usize = 10_000;
 const REPLACEMENT_ROW_HEIGHT: f32 = 32.;
@@ -15,6 +22,7 @@ struct SearchFields {
     replacements_focus: FocusHandle,
     replacements_scroll: UniformListScrollHandle,
     diff_scroll: ListState,
+    diff_x: Rc<Cell<Pixels>>,
 }
 
 #[derive(Default)]
@@ -40,6 +48,7 @@ pub(super) struct SearchPage {
 
 struct Replacement {
     preview: Arc<ReplacePreview>,
+    max_columns: usize,
     checked: bool,
     result: Option<SharedString>,
 }
@@ -67,6 +76,7 @@ impl SearchPage {
 
     fn show_replacement(&mut self, index: usize) {
         self.detail = index;
+        self.fields().diff_x.set(px(0.));
         let lines = self
             .previews
             .get(index)
@@ -144,6 +154,11 @@ impl FolderView {
             }
         })
         .detach();
+        preview::observe_wrapping(cx, |this| {
+            if let Some(fields) = &this.files.search.fields {
+                fields.diff_scroll.remeasure();
+            }
+        });
         self.files.search.fields = Some(SearchFields {
             query,
             replacement,
@@ -151,7 +166,8 @@ impl FolderView {
             scroll: UniformListScrollHandle::new(),
             replacements_focus: cx.focus_handle().tab_stop(true),
             replacements_scroll: UniformListScrollHandle::new(),
-            diff_scroll: ListState::new(0, ListAlignment::Top, px(100.)),
+            diff_scroll: preview::rows(),
+            diff_x: Rc::default(),
         });
     }
 
@@ -324,6 +340,12 @@ impl FolderView {
                 }
                 match scope.preview_replace(&hit, &query, &replacement) {
                     Ok(preview) if !preview.diff.is_empty() => previews.push(Replacement {
+                        max_columns: preview
+                            .diff
+                            .iter()
+                            .map(|line| line.len())
+                            .max()
+                            .unwrap_or(0),
                         preview: Arc::new(preview),
                         checked: false,
                         result: None,
@@ -1045,30 +1067,77 @@ impl FolderView {
                 panel = panel
                     .child(rows)
                     .when_some(state.previews.get(state.detail), |d, item| {
-                        let preview = item.preview.clone();
+                        let text = item.preview.clone();
+                        let wrap = preview::wrapping(cx);
+                        let horizontal = (!wrap).then(|| {
+                            HorizontalPan::new(
+                                &fields.diff_scroll,
+                                &fields.diff_x,
+                                diff_column_advance(cx) * item.max_columns as f32,
+                                px(32.),
+                                false,
+                            )
+                        });
+                        let row_pan = horizontal.clone();
                         d.child(
                             div()
                                 .id("files-replacement-diff")
-                                .relative()
+                                .flex()
+                                .flex_col()
                                 .flex_1()
                                 .min_h_0()
                                 .min_w_0()
                                 .border_t_1()
                                 .border_color(cx.theme().border)
                                 .bg(cx.theme().sidebar)
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_sm()
                                 .child(
-                                    list(fields.diff_scroll.clone(), move |index, _, _| {
-                                        div()
-                                            .px_4()
-                                            .min_h(px(20.))
-                                            .child(preview.diff[index].clone())
-                                            .into_any_element()
-                                    })
-                                    .size_full(),
-                                )
-                                .vertical_scrollbar(&fields.diff_scroll),
+                                    div()
+                                        .id("files-replacement-pan")
+                                        .relative()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .min_w_0()
+                                        .when_some(horizontal.clone(), |d, pan| {
+                                            d.on_scroll(move |e, w, cx| pan.wheel(e, w, cx))
+                                        })
+                                        .child(
+                                            list(fields.diff_scroll.clone(), move |index, _, _| {
+                                                let Some(line) = text.diff.get(index) else {
+                                                    return Empty.into_any_element();
+                                                };
+                                                div()
+                                                    .id(("replace-preview-line", index))
+                                                    .px_4()
+                                                    .min_h(px(20.))
+                                                    .overflow_hidden()
+                                                    .when_some(row_pan.clone(), |row, pan| {
+                                                        row.on_scroll(move |e, w, cx| {
+                                                            pan.wheel(e, w, cx)
+                                                        })
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .relative()
+                                                            .when_some(
+                                                                row_pan.as_ref(),
+                                                                |d, pan| {
+                                                                    d.whitespace_nowrap()
+                                                                        .left(-pan.position())
+                                                                },
+                                                            )
+                                                            .child(line.clone()),
+                                                    )
+                                                    .into_any_element()
+                                            })
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .text_size(px(13.))
+                                            .size_full(),
+                                        )
+                                        .vertical_scrollbar(&fields.diff_scroll)
+                                        .when_some(horizontal, |d, pan| {
+                                            d.horizontal_scrollbar(&pan)
+                                        }),
+                                ),
                         )
                     });
                 return panel.into_any_element();

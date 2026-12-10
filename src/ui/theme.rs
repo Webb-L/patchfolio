@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Hsla, Window,
+    App, Global, Hsla, Window,
     component::{Theme, ThemeMode},
     rgb,
 };
@@ -19,6 +19,14 @@ pub(super) const OPTIONS: [(&str, ThemePalette); 8] = [
     ("theme_rose", ThemePalette::Rose),
     ("theme_ink", ThemePalette::Ink),
 ];
+
+struct ActivePalette(ThemePalette);
+impl Global for ActivePalette {}
+
+pub(super) fn active_palette(cx: &App) -> ThemePalette {
+    cx.try_global::<ActivePalette>()
+        .map_or(ThemePalette::default(), |palette| palette.0)
+}
 
 pub(super) struct PalettePreview {
     pub canvas: Hsla,
@@ -64,7 +72,15 @@ pub(super) fn status_colors(tone: StatusTone, dark: bool) -> (Hsla, Hsla, Hsla) 
     (rgb(bg).into(), rgb(fg).into(), rgb(border).into())
 }
 
-fn change_file_rgb(status: Option<FileStatus>, dark: bool) -> (u32, u32) {
+fn mix_rgb(base: u32, tint: u32, percent: u32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |result, shift| {
+        let a = (base >> shift) & 0xff;
+        let b = (tint >> shift) & 0xff;
+        result | (((a * (100 - percent) + b * percent + 50) / 100) << shift)
+    })
+}
+
+fn change_file_rgb(status: Option<FileStatus>, dark: bool, palette: &Palette) -> (u32, u32) {
     let colors = match status {
         Some(FileStatus::Added) => [(0xd4f4cc, 0x0c552b), (0x0e3925, 0x9bf2b5)],
         Some(FileStatus::Deleted) => [(0xffe4e7, 0x8c202d), (0x4d222b, 0xffaeb8)],
@@ -75,12 +91,27 @@ fn change_file_rgb(status: Option<FileStatus>, dark: bool) -> (u32, u32) {
         Some(FileStatus::Unmerged) => [(0xffedb2, 0x703c00), (0x47300f, 0xffd18c)],
         None => [(0xe8ebee, 0x384152), (0x303237, 0xd7dde8)],
     };
-    colors[usize::from(dark)]
+    let mode = usize::from(dark);
+    let (bg, fg) = colors[mode];
+    let primary = palette.primary[mode];
+    let wash = if dark {
+        mix_rgb(primary, 0, 72)
+    } else {
+        mix_rgb(primary, 0xffffff, 88)
+    };
+    (
+        mix_rgb(bg, wash, 42),
+        mix_rgb(fg, palette.selected_foreground[mode], 25),
+    )
 }
 
 /// Changes tree row colors, with `None` representing an untracked file.
-pub(super) fn change_file_colors(status: Option<FileStatus>, dark: bool) -> (Hsla, Hsla) {
-    let (bg, fg) = change_file_rgb(status, dark);
+pub(super) fn change_file_colors(
+    status: Option<FileStatus>,
+    dark: bool,
+    palette: ThemePalette,
+) -> (Hsla, Hsla) {
+    let (bg, fg) = change_file_rgb(status, dark, &Palette::for_theme(palette));
     (rgb(bg).into(), rgb(fg).into())
 }
 
@@ -110,6 +141,7 @@ pub(super) fn apply(
     window: &mut Window,
     cx: &mut App,
 ) {
+    cx.set_global(ActivePalette(palette));
     let mode = match appearance {
         Appearance::System => window.appearance().into(),
         Appearance::Light => ThemeMode::Light,
@@ -465,19 +497,35 @@ mod tests {
 
     #[test]
     fn change_statuses_do_not_share_foregrounds_or_backgrounds() {
-        for dark in [false, true] {
-            let mut backgrounds = BTreeSet::new();
-            let mut foregrounds = BTreeSet::new();
-            for status in CHANGE_FILE_STATUSES {
-                let (bg, fg) = change_file_rgb(status, dark);
-                assert!(
-                    backgrounds.insert(bg),
-                    "duplicate background: {status:?}, dark={dark}"
-                );
-                assert!(
-                    foregrounds.insert(fg),
-                    "duplicate foreground: {status:?}, dark={dark}"
-                );
+        for (name, palette) in OPTIONS {
+            let palette = Palette::for_theme(palette);
+            for dark in [false, true] {
+                let mut backgrounds = BTreeSet::new();
+                let mut foregrounds = BTreeSet::new();
+                for status in CHANGE_FILE_STATUSES {
+                    let (bg, fg) = change_file_rgb(status, dark, &palette);
+                    assert!(
+                        backgrounds.insert(bg),
+                        "{name}, dark={dark}, {status:?}: duplicate background"
+                    );
+                    assert!(
+                        foregrounds.insert(fg),
+                        "{name}, dark={dark}, {status:?}: duplicate foreground"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_change_status_has_its_own_pair_in_every_theme() {
+        for status in CHANGE_FILE_STATUSES {
+            for dark in [false, true] {
+                let pairs: BTreeSet<_> = OPTIONS
+                    .map(|(_, palette)| change_file_rgb(status, dark, &Palette::for_theme(palette)))
+                    .into_iter()
+                    .collect();
+                assert_eq!(pairs.len(), OPTIONS.len(), "{status:?}, dark={dark}");
             }
         }
     }
@@ -488,7 +536,7 @@ mod tests {
             let colors = Palette::for_theme(palette);
             for mode in 0..2 {
                 for status in CHANGE_FILE_STATUSES {
-                    let (bg, fg) = change_file_rgb(status, mode == 1);
+                    let (bg, fg) = change_file_rgb(status, mode == 1, &colors);
                     for (color, minimum) in [
                         (fg, 4.5),
                         (colors.focus[mode], 3.0),

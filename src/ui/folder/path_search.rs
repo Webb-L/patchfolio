@@ -1,12 +1,13 @@
 use super::*;
 use crate::ui::context_menu::{attach, copy_item, target_item};
+use crate::ui::preview::{self as pane, HorizontalPan};
 use crate::{
     git::{
         GitError,
         history::{PathPreview, PathSearchResult, preview_path, search_paths},
     },
     ui::diff::{
-        LONG_LINE_BYTES, line_excerpt,
+        LONG_LINE_BYTES, diff_column_advance,
         syntax::{PreviewLine, preview},
     },
 };
@@ -14,6 +15,7 @@ use gpui_kit::{
     base::Toolbar,
     component::{Disableable, h_flex, input::Input, label::Label, scroll::ScrollableElement},
 };
+use std::{cell::Cell, rc::Rc};
 
 struct Hit {
     owner: usize,
@@ -21,7 +23,7 @@ struct Hit {
 }
 
 enum Preview {
-    Text(Vec<PreviewLine>),
+    Text(Vec<PreviewLine>, usize),
     Binary,
     TooLarge,
 }
@@ -36,6 +38,8 @@ pub(super) struct PathSearch {
     preview: Option<Preview>,
     notice: Option<(&'static str, String)>,
     focus: FocusHandle,
+    rows: ListState,
+    x_offset: Rc<Cell<Pixels>>,
 }
 
 impl Drop for PathSearch {
@@ -53,6 +57,7 @@ fn stop(request: &mut Option<Arc<AtomicBool>>) {
 
 impl PathSearch {
     pub(super) fn new(w: &mut Window, cx: &mut Context<FolderView>) -> Self {
+        pane::observe_wrapping(cx, |this| this.path_search.rows.remeasure());
         let input = cx.new(|cx| InputState::new(w, cx).placeholder(message("path_search_query")));
         cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -70,6 +75,8 @@ impl PathSearch {
             preview: None,
             notice: None,
             focus: cx.focus_handle().tab_stop(true),
+            rows: pane::rows(),
+            x_offset: Rc::default(),
         }
     }
 }
@@ -172,9 +179,12 @@ impl FolderView {
         let request = cancel.clone();
         let task = cx.background_executor().spawn(async move {
             match preview_path(&tree, &result, &request)? {
-                PathPreview::Text(text) => Ok(Preview::Text(
-                    preview(&result.path, &text, &request).ok_or(GitError::Cancelled)?,
-                )),
+                PathPreview::Text(text) => {
+                    let lines =
+                        preview(&result.path, &text, &request).ok_or(GitError::Cancelled)?;
+                    let max_columns = lines.iter().map(|line| line.text.len()).max().unwrap_or(0);
+                    Ok(Preview::Text(lines, max_columns))
+                }
                 PathPreview::Binary => Ok(Preview::Binary),
                 PathPreview::TooLarge => Ok(Preview::TooLarge),
             }
@@ -189,6 +199,12 @@ impl FolderView {
                 search.read = None;
                 match result {
                     Ok(preview) => {
+                        let count = match &preview {
+                            Preview::Text(lines, _) => lines.len(),
+                            _ => 0,
+                        };
+                        search.rows.reset_with_uniform_height(count, px(21.));
+                        search.x_offset.set(px(0.));
                         search.preview = Some(preview);
                         w.focus(&search.focus, cx);
                     }
@@ -278,38 +294,76 @@ impl FolderView {
             }));
         }
         let body = match &state.preview {
-            Some(Preview::Text(lines)) if !lines.is_empty() => {
+            Some(Preview::Text(lines, max_columns)) if !lines.is_empty() => {
                 let dark = cx.theme().is_dark();
-                uniform_list(
-                    "path-preview-code",
-                    lines.len(),
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        let Some(Preview::Text(lines)) = &this.path_search.preview else {
-                            return Vec::new();
-                        };
-                        range
-                            .map(|index| {
-                                let line = &lines[index];
+                let horizontal = (!pane::wrapping(cx)).then(|| {
+                    HorizontalPan::new(
+                        &state.rows,
+                        &state.x_offset,
+                        diff_column_advance(cx) * *max_columns as f32,
+                        px(72.),
+                        false,
+                    )
+                });
+                let row_pan = horizontal.clone();
+                let wrap = pane::wrapping(cx);
+                div()
+                    .id("path-preview-pan")
+                    .track_focus(&state.focus)
+                    .relative()
+                    .size_full()
+                    .when_some(horizontal.clone(), |d, pan| {
+                        d.on_key_down({
+                            let pan = pan.clone();
+                            move |e, w, cx| pan.key(e, w, cx)
+                        })
+                        .on_scroll(move |e, w, cx| pan.wheel(e, w, cx))
+                    })
+                    .child(
+                        list(
+                            state.rows.clone(),
+                            cx.processor(move |this, index: usize, _, cx| {
+                                let Some(Preview::Text(lines, _)) = &this.path_search.preview
+                                else {
+                                    return Empty.into_any_element();
+                                };
+                                let Some(line) = lines.get(index) else {
+                                    return Empty.into_any_element();
+                                };
                                 let row = div()
                                     .id(("path-preview-line", index))
                                     .role(Role::ListItem)
                                     .aria_label(format!("{}  {}", index + 1, line.text))
-                                    .h(px(21.))
+                                    .min_h(px(21.))
                                     .flex()
                                     .gap_2()
                                     .px_2()
-                                    .items_center()
+                                    .items_start()
                                     .overflow_hidden()
                                     .font_family(cx.theme().mono_font_family.clone())
+                                    .when_some(row_pan.clone(), |d, pan| {
+                                        d.on_scroll(move |e, w, cx| pan.wheel(e, w, cx))
+                                    })
                                     .child(
                                         div()
                                             .w(px(48.))
+                                            .flex_none()
                                             .text_color(cx.theme().muted_foreground)
                                             .child((index + 1).to_string()),
                                     )
                                     .child(
-                                        StyledText::new(line_excerpt(&line.text))
-                                            .with_highlights(line.highlights(dark)),
+                                        div().flex_1().min_w_0().overflow_hidden().child(
+                                            div()
+                                                .relative()
+                                                .when(!wrap, |d| {
+                                                    d.whitespace_nowrap()
+                                                        .left(-row_pan.as_ref().unwrap().position())
+                                                })
+                                                .child(
+                                                    StyledText::new(line.text.clone())
+                                                        .with_highlights(line.highlights(dark)),
+                                                ),
+                                        ),
                                     );
                                 row.when(line.text.len() > LONG_LINE_BYTES, |row| {
                                     let text = line.text.clone();
@@ -321,14 +375,15 @@ impl FolderView {
                                     })
                                 })
                                 .into_any_element()
-                            })
-                            .collect()
-                    }),
-                )
-                .size_full()
-                .into_any_element()
+                            }),
+                        )
+                        .size_full(),
+                    )
+                    .vertical_scrollbar(&state.rows)
+                    .when_some(horizontal, |d, pan| d.horizontal_scrollbar(&pan))
+                    .into_any_element()
             }
-            Some(Preview::Text(_)) => Label::new(message("path_preview_empty")).into_any_element(),
+            Some(Preview::Text(..)) => Label::new(message("path_preview_empty")).into_any_element(),
             Some(Preview::Binary) => Label::new(message("path_preview_binary")).into_any_element(),
             Some(Preview::TooLarge) => Label::new(message("path_preview_large")).into_any_element(),
             None => Empty.into_any_element(),
@@ -436,7 +491,7 @@ impl FolderView {
                     .id("path-preview")
                     .role(Role::List)
                     .aria_label(message("path_preview"))
-                    .track_focus(&state.focus)
+                    .when(!matches!(&state.preview, Some(Preview::Text(lines, _)) if !lines.is_empty()), |d| d.track_focus(&state.focus))
                     .flex_1()
                     .min_h(px(48.))
                     .child(body),

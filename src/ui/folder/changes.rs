@@ -1,10 +1,9 @@
 use super::*;
 use crate::git::diff::FileStatus;
 use crate::git::repository::WriteError;
-use crate::ui::changes::AdjacentChange;
 use crate::ui::context_menu::{self, attach, confirm_target, copy_item, target_item};
 use crate::ui::diff::{file_path, file_status};
-use crate::ui::theme::{StatusTone, change_file_colors, status_colors};
+use crate::ui::theme::{StatusTone, active_palette, change_file_colors, status_colors};
 use gpui_kit::base::{Button as BaseButton, Toolbar};
 use gpui_kit::component::{
     Disableable, Selectable,
@@ -44,12 +43,12 @@ impl ChangeStatus {
         }
     }
 
-    fn colors(self, dark: bool) -> (Hsla, Hsla) {
+    fn colors(self, dark: bool, palette: crate::storage::ThemePalette) -> (Hsla, Hsla) {
         let status = match self {
             Self::Tracked(status) => Some(status),
             Self::Untracked => None,
         };
-        change_file_colors(status, dark)
+        change_file_colors(status, dark, palette)
     }
 }
 
@@ -410,61 +409,7 @@ impl FolderView {
             });
         })
         .detach();
-        cx.subscribe_in(&detail, w, move |this, _, event: &AdjacentChange, w, cx| {
-            this.show_adjacent_file(i, event.previous, w, cx);
-        })
-        .detach();
         detail
-    }
-
-    fn show_adjacent_file(
-        &mut self,
-        owner: usize,
-        previous: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((current, path, _)) = &self.file else {
-            return;
-        };
-        if *current != owner || self.dashboard || self.entry != Entry::Changes {
-            return;
-        }
-        let Some(index) = self.tree_rows.iter().position(|row| {
-            row.owner == owner && row.path == *path && matches!(row.kind, Kind::File(_))
-        }) else {
-            return;
-        };
-        let is_file = |row: &TreeRow| matches!(row.kind, Kind::File(_)) && row.count.files > 0;
-        let next = if previous {
-            self.tree_rows[..index].iter().rposition(is_file)
-        } else {
-            self.tree_rows[index + 1..]
-                .iter()
-                .position(is_file)
-                .map(|i| index + 1 + i)
-        };
-        let Some(index) = next else { return };
-        let row = &self.tree_rows[index];
-        let (owner, path) = (row.owner, row.path.clone());
-        let side = if row.count.pending > 0 {
-            Side::Unstaged
-        } else {
-            Side::Staged
-        };
-        self.show_file(owner, &path, side, w, cx);
-        if self
-            .file
-            .as_ref()
-            .is_some_and(|(i, p, _)| *i == owner && *p == path)
-        {
-            self.tree_cursor = index;
-            self.tree_scroll
-                .scroll_to_item(index, ScrollStrategy::Nearest);
-            if let Some(view) = &self.members[owner].detail {
-                view.update(cx, |view, cx| view.enter_from_scroll(previous, w, cx));
-            }
-        }
     }
 
     pub(super) fn show_commit_summary(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
@@ -888,6 +833,7 @@ impl FolderView {
     }
 
     fn change_rows(&self, range: Range<usize>, w: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+        let palette = active_palette(cx);
         range
             .filter_map(|n| {
                 let row = self.tree_rows.get(n)?.clone();
@@ -899,7 +845,7 @@ impl FolderView {
                 let focused = selectable && self.tree_cursor == n && self.tree_focus.is_focused(w);
                 let theme = cx.theme();
                 let file_colors = match row.kind {
-                    Kind::File(status) => Some(status.colors(theme.is_dark())),
+                    Kind::File(status) => Some(status.colors(theme.is_dark(), palette)),
                     _ => None,
                 };
                 let selected = self
