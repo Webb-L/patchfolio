@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 要打包的版本标签，例如 v0.1.0
+        description: 要发布的版本标签，例如 v0.2.0。版本不一致时先创建更新 PR。
         type: string
         required: true
 
@@ -13,15 +13,20 @@ permissions:
 
 jobs:
   prepare:
-    name: Validate release source and prepare the tag
+    name: Prepare the release version and tag
     runs-on: ubuntu-24.04
+    concurrency:
+      group: prepare-release-${{ inputs.tag }}
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
+      pull-requests: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
       commit: ${{ steps.source.outputs.commit }}
+      ready: ${{ steps.versions.outputs.ready }}
     steps:
       - name: Validate tag format
         id: tag
@@ -58,26 +63,100 @@ jobs:
           ref: ${{ steps.source.outputs.commit }}
           persist-credentials: false
 
-      - name: Check project and installer versions
+      - name: Check and synchronize release versions
+        id: versions
         shell: bash
         env:
           RELEASE_VERSION: ${{ steps.tag.outputs.version }}
+          TAG_EXISTS: ${{ steps.source.outputs.tag_exists }}
         run: |
-          python3 - <<'PY'
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import os
+          import re
           import tomllib
           from pathlib import Path
 
+          def project_versions(files):
+              cargo, packager, lock = (tomllib.loads(files[name]) for name in names)
+              locked, = [p for p in lock["package"] if p["name"] == "patchfolio" and "source" not in p]
+              return dict(zip(names, (cargo["package"]["version"], packager["version"], locked["version"])))
+
+          names = ("Cargo.toml", "Packager.toml", "Cargo.lock")
           version = os.environ["RELEASE_VERSION"]
-          cargo_version = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-          packager_version = tomllib.loads(Path("Packager.toml").read_text(encoding="utf-8"))["version"]
-          if cargo_version != version or packager_version != version:
-              raise SystemExit(
-                  f"版本不一致：标签 v{version}，Cargo.toml {cargo_version}，Packager.toml {packager_version}。"
-              )
+          files = {name: Path(name).read_text(encoding="utf-8") for name in names}
+          current = project_versions(files)
+          if all(value == version for value in current.values()):
+              print("ready=true")
+              raise SystemExit(0)
+
+          details = "，".join(f"{name} {value}" for name, value in current.items())
+          if os.environ["TAG_EXISTS"] == "true" or os.environ["GITHUB_REF"] != "refs/heads/main":
+              raise SystemExit(f"版本不一致：标签 v{version}，{details}。仅在 main 上为新标签创建版本更新 PR。")
+          requested = tuple(map(int, version.split(".")))
+          if any(tuple(map(int, value.split("."))) > requested for value in current.values()):
+              raise SystemExit(f"不能降级到 v{version}：{details}。")
+
+          prefixes = {
+              "Cargo.toml": '[package]\nname = "patchfolio"\n',
+              "Packager.toml": "",
+              "Cargo.lock": '[[package]]\nname = "patchfolio"\n',
+          }
+          updates = {}
+          for name, prefix in prefixes.items():
+              if current[name] == version:
+                  continue
+              old = f'{prefix}version = "{current[name]}"'
+              new = f'{prefix}version = "{version}"'
+              updates[name], count = re.subn(f"^{re.escape(old)}$", new, files[name], flags=re.MULTILINE)
+              if count != 1:
+                  raise SystemExit(f"无法唯一定位 {name} 中的 Patchfolio 版本。")
+          if project_versions(files | updates) != dict.fromkeys(names, version):
+              raise SystemExit("更新后的项目和安装包版本不一致。")
+          for name, content in updates.items():
+              Path(name).write_text(content, encoding="utf-8")
+          print("ready=false")
           PY
 
+      - name: Open or reuse the release version pull request
+        if: steps.versions.outputs.ready == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          branch="release/$RELEASE_TAG"
+          pulls="repos/$GITHUB_REPOSITORY/pulls"
+          pr=$(gh api --method GET "$pulls" -f base=main -f state=open \
+            -f head="${GITHUB_REPOSITORY%/*}:$branch" --jq '.[0].html_url // empty')
+          if [[ -z "$pr" ]]; then
+            git add -- Cargo.toml Packager.toml Cargo.lock
+            remote=$(git ls-remote origin "refs/heads/$branch")
+            if [[ -z "$remote" ]]; then
+              git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m "chore: 准备发布 $RELEASE_TAG"
+              git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+                push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"
+            else
+              git fetch --depth=1 origin "refs/heads/$branch"
+              if [[ $(git rev-parse 'FETCH_HEAD^{tree}') != "$(git write-tree)" ]]; then
+                echo "::error::已有 $branch 分支，但内容与本次版本更新不同。请先检查该分支。"
+                exit 1
+              fi
+            fi
+            if ! pr=$(gh api --method POST "$pulls" -f base=main -f head="$branch" \
+              -f title="chore: 准备发布 $RELEASE_TAG" \
+              -f body="同步项目和安装包版本。合并后等待 main 的 CI 通过，再用同一个标签运行 Package Release。" \
+              --jq .html_url); then
+              echo '::error::无法创建版本更新 PR。请检查 Settings → Actions → General 是否允许 GitHub Actions 创建 PR。'
+              exit 1
+            fi
+          fi
+          printf '版本更新 PR：%s\n\n合并后等待 main 的 CI 通过，再用 `%s` 运行 Package Release。\n' \
+            "$pr" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify CI and ensure the version tag
+        if: steps.versions.outputs.ready == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,6 +186,7 @@ jobs:
   package:
     name: Package ${{ matrix.platform }}
     needs: prepare
+    if: needs.prepare.outputs.ready == 'true'
     runs-on: ${{ matrix.runner }}
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}

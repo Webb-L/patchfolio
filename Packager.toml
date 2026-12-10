@@ -1,6 +1,6 @@
 name = "patchfolio"
 productName = "Patchfolio"
-version = "0.1.0"
+version = "0.2.0"
 identifier = "dev.patchfolio.desktop"
 publisher = "Patchfolio"
 description = "Desktop Git history and diff viewer"
