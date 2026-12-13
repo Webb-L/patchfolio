@@ -1,6 +1,19 @@
 use crate::storage::AppSettings;
 use gpui_kit::{base::ScrollbarHandle, component::input::EditorState, *};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
+pub(super) fn raster_render_image(mut rgba: ::image::RgbaImage, max_edge: u32) -> Arc<RenderImage> {
+    if rgba.width() > max_edge || rgba.height() > max_edge {
+        rgba = ::image::DynamicImage::ImageRgba8(rgba)
+            .thumbnail(max_edge, max_edge)
+            .into_rgba8();
+    }
+    // GPUI's sprite atlas takes BGRA.
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([::image::Frame::new(rgba)]))
+}
 
 struct Wrapping(bool);
 

@@ -185,6 +185,15 @@ fn links_and_replaced_roots_refuse_file_operations() {
             .any(|entry| entry.path == Path::new("link") && entry.kind == EntryKind::Link)
     );
     assert!(scope.entries(Path::new("link"), None).is_err());
+    let mut directories = Vec::new();
+    scope
+        .list_tree(
+            &AtomicBool::new(false),
+            |_| true,
+            |path, _| directories.push(path),
+        )
+        .unwrap();
+    assert_eq!(directories, [PathBuf::new()]);
     assert!(scope.text(Path::new("file-link")).is_err());
     assert!(scope.create(Path::new("link/escape"), false).is_err());
 
@@ -453,7 +462,7 @@ fn directory_listing_distinguishes_hidden_names_and_saved_ignore_rules() {
         fs::write(root.join(name), "").unwrap();
     }
     let (scope, _) = scope(root, vec![Worktree::discover(root).unwrap()]);
-    let statuses = |directory| {
+    let statuses = |directory: &str| {
         scope
             .listed_entries(Path::new(directory), None)
             .unwrap()
@@ -461,6 +470,40 @@ fn directory_listing_distinguishes_hidden_names_and_saved_ignore_rules() {
             .map(|item| (item.entry.path, (item.hidden, item.ignored)))
             .collect::<std::collections::BTreeMap<_, _>>()
     };
+    let mut visited = Vec::new();
+    scope
+        .list_tree(
+            &AtomicBool::new(false),
+            |_| true,
+            |path, entries| {
+                let actual = entries
+                    .into_iter()
+                    .map(|item| (item.entry.path, (item.hidden, item.ignored)))
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                assert_eq!(actual, statuses(path.to_str().unwrap()));
+                visited.push(path);
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        visited,
+        ["", "build", "nested", "nested/sub", "other"].map(PathBuf::from)
+    );
+
+    let cancel = AtomicBool::new(false);
+    let mut visited_after_start = 0;
+    scope
+        .list_tree(
+            &cancel,
+            |_| true,
+            |_, _| {
+                visited_after_start += 1;
+                cancel.store(true, Ordering::Release);
+            },
+        )
+        .unwrap();
+    assert_eq!(visited_after_start, 1);
+
     let top = statuses("");
     for (name, hidden, ignored) in [
         ("plain.txt", false, false),

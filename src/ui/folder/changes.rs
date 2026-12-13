@@ -3,8 +3,10 @@ use crate::git::diff::FileStatus;
 use crate::git::repository::WriteError;
 use crate::ui::context_menu::{self, attach, confirm_target, copy_item, target_item};
 use crate::ui::diff::{file_path, file_status};
-use crate::ui::theme::{StatusTone, active_palette, change_file_colors, status_colors};
-use gpui_kit::base::{Button as BaseButton, Toolbar};
+use crate::ui::theme::{
+    StatusTone, active_palette, change_file_colors, file_tree_row_colors, status_colors,
+};
+use gpui_kit::base::Toolbar;
 use gpui_kit::component::{
     Disableable, Selectable,
     checkbox::Checkbox,
@@ -29,24 +31,27 @@ impl Count {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ChangeStatus {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ChangeStatus {
     Tracked(FileStatus),
     Untracked,
+    Directory,
 }
 
 impl ChangeStatus {
-    fn label(self) -> (&'static str, &'static str) {
+    pub(super) fn label(self) -> (&'static str, &'static str) {
         match self {
             Self::Tracked(status) => file_status(status),
             Self::Untracked => ("?", "changes_untracked"),
+            Self::Directory => ("", "files_git_changed_directory"),
         }
     }
 
-    fn colors(self, dark: bool, palette: crate::storage::ThemePalette) -> (Hsla, Hsla) {
+    pub(super) fn colors(self, dark: bool, palette: crate::storage::ThemePalette) -> (Hsla, Hsla) {
         let status = match self {
             Self::Tracked(status) => Some(status),
             Self::Untracked => None,
+            Self::Directory => Some(FileStatus::Modified),
         };
         change_file_colors(status, dark, palette)
     }
@@ -103,9 +108,18 @@ impl Node {
     }
 
     pub(super) fn has_file(&self, path: &Path) -> bool {
+        self.at(path).is_some_and(|node| node.status.is_some())
+    }
+
+    pub(super) fn status_at(&self, path: &Path) -> Option<ChangeStatus> {
+        let node = self.at(path)?;
+        node.status
+            .or_else(|| (node.count.files > 0).then_some(ChangeStatus::Directory))
+    }
+
+    fn at(&self, path: &Path) -> Option<&Self> {
         path.iter()
             .try_fold(self, |node, part| node.children.get(part))
-            .is_some_and(|node| node.status.is_some())
     }
 
     fn flatten(
@@ -834,6 +848,8 @@ impl FolderView {
 
     fn change_rows(&self, range: Range<usize>, w: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
         let palette = active_palette(cx);
+        let tree_focused = self.tree_focus.is_focused(w);
+        let keyboard_active = tree_focused && w.last_input_was_keyboard();
         range
             .filter_map(|n| {
                 let row = self.tree_rows.get(n)?.clone();
@@ -842,7 +858,8 @@ impl FolderView {
                 let collapsed = self.collapsed.contains(&key);
                 let selectable = row.count.files > 0;
                 let folder = !matches!(row.kind, Kind::File(_));
-                let focused = selectable && self.tree_cursor == n && self.tree_focus.is_focused(w);
+                let active_row = selectable && self.tree_cursor == n && tree_focused;
+                let focused = active_row && keyboard_active;
                 let theme = cx.theme();
                 let file_colors = match row.kind {
                     Kind::File(status) => Some(status.colors(theme.is_dark(), palette)),
@@ -852,6 +869,18 @@ impl FolderView {
                     .file
                     .as_ref()
                     .is_some_and(|(owner, path, _)| *owner == row.owner && path == &row.path);
+                let [fill, hover, pressed] = file_tree_row_colors(
+                    file_colors.map_or(theme.sidebar, |(bg, _)| bg),
+                    theme.foreground,
+                    selected || active_row,
+                    false,
+                );
+                let marked = selected || (active_row && self.file.is_none());
+                let side = if row.count.pending > 0 {
+                    Side::Unstaged
+                } else {
+                    Side::Staged
+                };
                 let title = match row.kind {
                     Kind::Repository => m.name.clone(),
                     Kind::Directory => format!("{} · {}", m.name, row.path.display()),
@@ -874,33 +903,59 @@ impl FolderView {
                     .disabled(!selectable)
                     .accessibility_label(selection_name)
                     .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
                         this.toggle_selection(&target, w, cx);
                     }));
+                let click = row.clone();
                 let mut line = div()
                     .id(("change-tree-row", n))
                     .role(Role::TreeItem)
                     .aria_level(row.depth + 1)
                     .aria_label(title.clone())
+                    .aria_selected(selected)
                     .when(selectable && folder, |d| d.aria_expanded(!collapsed))
-                    .when(focused, |d| d.aria_active_descendant())
-                    .h(px(28.))
+                    .when(active_row, |d| d.aria_active_descendant())
+                    .h(FILE_TREE_ROW_HEIGHT)
                     .w_full()
                     .flex()
                     .items_center()
                     .gap_1()
+                    .relative()
                     .pl(px(5. + row.depth.min(14) as f32 * 13.))
                     .pr(px(7.))
+                    .bg(fill)
                     .border_1()
-                    .border_color(transparent_black())
-                    .when(folder && focused, |d| d.bg(theme.accent))
-                    .when(selectable && folder, |d| d.hover(|d| d.bg(theme.accent)))
-                    .when_some(file_colors, |d, (bg, _)| {
-                        d.bg(bg)
-                            .when(focused, |d| d.border_color(theme.ring))
-                            .when(selected && !focused, |d| d.border_color(theme.primary))
-                            .when(!focused && !selected, |d| {
-                                d.hover(|d| d.border_color(theme.input))
-                            })
+                    .border_color(if focused {
+                        theme.ring
+                    } else {
+                        transparent_black()
+                    })
+                    .when(marked, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(2.))
+                                .top_1()
+                                .bottom_1()
+                                .w(px(2.))
+                                .rounded_full()
+                                .bg(theme.primary),
+                        )
+                    })
+                    .when(selectable, |d| {
+                        d.cursor_pointer()
+                            .hover(|d| d.bg(hover))
+                            .active(|d| d.bg(pressed))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.tree_cursor = n;
+                                w.focus(&this.tree_focus, cx);
+                                match click.kind {
+                                    Kind::File(_) => {
+                                        this.show_file(click.owner, &click.path, side, w, cx)
+                                    }
+                                    _ => this.toggle_node((click.owner, click.path.clone()), cx),
+                                }
+                            }))
                     })
                     .overflow_hidden();
                 if selectable && folder {
@@ -916,7 +971,10 @@ impl FolderView {
                             })
                             .accessibility_label(title.clone())
                             .aria_expanded(!collapsed)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.tree_cursor = n;
+                                w.focus(&this.tree_focus, cx);
                                 this.toggle_node(toggle.clone(), cx)
                             })),
                     );
@@ -947,46 +1005,17 @@ impl FolderView {
                         )
                     }
                 };
-                let side = if row.count.pending > 0 {
-                    Side::Unstaged
-                } else {
-                    Side::Staged
-                };
-                let label = div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .when(!selectable, |d| d.text_color(theme.muted_foreground))
-                    .when_some(file_colors, |d, (_, fg)| d.text_color(fg))
-                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(row.label.clone());
-                line = if selectable {
-                    let click = row.clone();
-                    line.child(
-                        BaseButton::new(("tree-label", n))
-                            .flex_1()
-                            .min_w_0()
-                            .justify_start()
-                            .line_height(px(20.))
-                            .accessibility_label(title)
-                            // The tree owns navigation and uses Space to toggle selection.
-                            .focusable(false)
-                            .cursor_pointer()
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                this.tree_cursor = n;
-                                w.focus(&this.tree_focus, cx);
-                                match click.kind {
-                                    Kind::File(_) => {
-                                        this.show_file(click.owner, &click.path, side, w, cx)
-                                    }
-                                    _ => this.toggle_node((click.owner, click.path.clone()), cx),
-                                }
-                            })),
-                    )
-                } else {
-                    line.child(label)
-                };
+                line = line.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .line_height(px(20.))
+                        .when(!selectable, |d| d.text_color(theme.muted_foreground))
+                        .when_some(file_colors, |d, (_, fg)| d.text_color(fg))
+                        .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(row.label.clone()),
+                );
                 if !matches!(row.kind, Kind::File(_)) {
                     line = line.child(
                         div()
@@ -1242,22 +1271,31 @@ impl FolderView {
         let narrow = w.viewport_size().width < px(800.);
         let selected = self.selected_in_scope();
         let actions = (selected > 0).then(|| self.selection_actions(selected, cx));
-        let mut tree_header = super::changes_toolbar(
-            "changes-tree-toolbar",
-            message("changes"),
-            t!("folder_files", count = self.change_total).into_owned(),
-            cx,
-        )
-        .child(
-            Checkbox::new("tree-select-all")
-                .small()
-                .label(message("tree_select_all"))
-                .accessibility_label(message("tree_select_all"))
-                .checked(selected > 0 && selected == self.change_total)
-                .indeterminate(selected > 0 && selected < self.change_total)
-                .disabled(self.change_total == 0)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_all_selected(cx))),
-        );
+        let loading_files = self.change_total == 0
+            && (self.skipped.is_none()
+                || self.members.iter().enumerate().any(|(i, member)| {
+                    member.present
+                        && self.scope.is_none_or(|owner| owner == i)
+                        && member.changes.is_none()
+                        && (member.waiting_for_watch || member.reading.is_some())
+                }));
+        let file_count = if loading_files {
+            message("diff_loading_files").to_string()
+        } else {
+            t!("folder_files", count = self.change_total).into_owned()
+        };
+        let mut tree_header =
+            super::changes_toolbar("changes-tree-toolbar", message("changes"), file_count, cx)
+                .child(
+                    Checkbox::new("tree-select-all")
+                        .small()
+                        .label(message("tree_select_all"))
+                        .accessibility_label(message("tree_select_all"))
+                        .checked(selected > 0 && selected == self.change_total)
+                        .indeterminate(selected > 0 && selected < self.change_total)
+                        .disabled(self.change_total == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_all_selected(cx))),
+                );
         for (key, icon, collapse) in [
             (
                 "tree_expand_all",

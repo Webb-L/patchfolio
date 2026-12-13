@@ -218,29 +218,25 @@ pub(super) struct FolderRules {
     ignore_file: Option<RuleFile>,
 }
 
-impl FolderRules {
+#[derive(Clone, Default)]
+pub(super) struct ListingRules {
+    folder: Option<Arc<FolderRules>>,
+    ignored_by_git: bool,
+    ignored_by_ignore: bool,
+}
+
+impl ListingRules {
     pub(super) fn for_listing(
         scope: &FileScope,
         path: &Path,
         directory: &Dir,
         cancel: Option<&AtomicBool>,
-    ) -> Option<(Arc<Self>, bool)> {
+    ) -> Option<Self> {
         let ancestors: Vec<_> = path.ancestors().collect();
-        let mut rules: Option<Arc<Self>> = None;
-        let mut ignored_by_git = false;
-        let mut ignored_by_ignore = false;
+        let mut rules = Self::default();
         for relative in ancestors.into_iter().rev() {
             if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
                 return None;
-            }
-            if let Some(parent) = &rules {
-                if let Some(matched) = parent.matching_ignore(relative, true) {
-                    ignored_by_ignore |= matched.ignored();
-                } else {
-                    ignored_by_git |= parent
-                        .matching_git(relative, true)
-                        .is_some_and(|matched| matched.ignored());
-                }
             }
             let ancestor;
             let dir = if relative == path {
@@ -249,14 +245,40 @@ impl FolderRules {
                 ancestor = scope.directory_unchecked_root(relative).ok()?;
                 &ancestor
             };
-            let current = Self::load(scope, relative, Some(dir), rules, None).ok()?;
-            // Once inside a nested worktree, the outer Git rules no longer apply.
-            ignored_by_git &= !current.git_boundary;
-            rules = Some(current);
+            rules = rules.descend(scope, relative, dir)?;
         }
-        rules.map(|rules| (rules, ignored_by_ignore || ignored_by_git))
+        Some(rules)
     }
 
+    pub(super) fn descend(&self, scope: &FileScope, path: &Path, dir: &Dir) -> Option<Self> {
+        let mut child = self.clone();
+        if let Some(parent) = &self.folder {
+            if let Some(matched) = parent.matching_ignore(path, true) {
+                child.ignored_by_ignore |= matched.ignored();
+            } else {
+                child.ignored_by_git |= parent
+                    .matching_git(path, true)
+                    .is_some_and(|matched| matched.ignored());
+            }
+        }
+        let folder = FolderRules::load(scope, path, Some(dir), self.folder.clone(), None).ok()?;
+        // Once inside a nested worktree, the outer Git rules no longer apply.
+        child.ignored_by_git &= !folder.git_boundary;
+        child.folder = Some(folder);
+        Some(child)
+    }
+
+    pub(super) fn ignored(&self, path: &Path, directory: bool) -> bool {
+        self.ignored_by_ignore
+            || self.ignored_by_git
+            || self
+                .folder
+                .as_ref()
+                .is_some_and(|folder| folder.ignored(path, directory))
+    }
+}
+
+impl FolderRules {
     pub(super) fn load(
         scope: &FileScope,
         relative: &Path,

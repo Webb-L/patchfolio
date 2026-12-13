@@ -7,20 +7,39 @@ use std::{
     path::Path,
 };
 
-use super::path::FileScope;
+use super::{
+    path::FileScope,
+    svg::{MAX_SVG_BYTES, svg_image},
+};
 
-const MAX_ENCODED_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_ALLOC: u64 = 128 * 1024 * 1024;
 
 impl FileScope {
     pub(crate) fn raster_image(&self, path: &Path) -> io::Result<Option<RgbaImage>> {
+        self.change_image(path, false)
+    }
+
+    pub(crate) fn change_image(&self, path: &Path, svg: bool) -> io::Result<Option<RgbaImage>> {
+        let Some(bytes) = self.change_image_bytes(path, svg)? else {
+            return Ok(None);
+        };
+        decode_change_image(bytes, svg)
+    }
+
+    pub(crate) fn change_image_bytes(&self, path: &Path, svg: bool) -> io::Result<Option<Vec<u8>>> {
         self.check_root()?;
         let mut file = self.open_file_unchecked_root(path)?;
-        probe_image(&mut file)?
-            .map(|format| decode_image(file, format))
-            .transpose()
+        let limit = if probe_image(&mut file)?.is_some() {
+            MAX_IMAGE_BYTES
+        } else if svg {
+            MAX_SVG_BYTES
+        } else {
+            return Ok(None);
+        };
+        image_bytes(file, limit).map(Some)
     }
 }
 
@@ -31,11 +50,14 @@ pub(super) fn probe_image(file: &mut File) -> io::Result<Option<ImageFormat>> {
     Ok(image_format(&header))
 }
 
-pub(super) fn image_format(header: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn image_format(header: &[u8]) -> Option<ImageFormat> {
     match ::image::guess_format(header).ok()? {
-        format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP) => {
-            Some(format)
-        }
+        format @ (ImageFormat::Png
+        | ImageFormat::Jpeg
+        | ImageFormat::Gif
+        | ImageFormat::WebP
+        | ImageFormat::Tiff
+        | ImageFormat::Ico) => Some(format),
         // The two-letter BMP signature alone also matches ordinary text.
         ImageFormat::Bmp if header.get(6..10) == Some(&[0; 4]) => Some(ImageFormat::Bmp),
         _ => None,
@@ -43,18 +65,46 @@ pub(super) fn image_format(header: &[u8]) -> Option<ImageFormat> {
 }
 
 pub(super) fn decode_image(file: File, format: ImageFormat) -> io::Result<RgbaImage> {
+    decode_bytes(image_bytes(file, MAX_IMAGE_BYTES)?, format, MAX_PIXELS)
+}
+
+fn image_bytes(file: File, limit: u64) -> io::Result<Vec<u8>> {
     let length = file.metadata()?.len();
-    if length > MAX_ENCODED_BYTES {
+    if length > limit {
         return Err(too_large());
     }
     let mut bytes = Vec::with_capacity(length as usize);
     // Limit the actual read as well in case another process grows the file.
-    file.take(MAX_ENCODED_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_ENCODED_BYTES {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn decode_change_image(bytes: Vec<u8>, svg: bool) -> io::Result<Option<RgbaImage>> {
+    match image_format(&bytes) {
+        Some(format) => decode_bytes(bytes, format, MAX_PIXELS).map(Some),
+        None if svg => svg_image(&bytes).map(Some),
+        None => Ok(None),
+    }
+}
+
+pub(super) fn raster_image_with_limit(
+    bytes: Vec<u8>,
+    max_pixels: u64,
+) -> io::Result<Option<RgbaImage>> {
+    image_format(&bytes)
+        .map(|format| decode_bytes(bytes, format, max_pixels.min(MAX_PIXELS)))
+        .transpose()
+}
+
+fn decode_bytes(mut bytes: Vec<u8>, format: ImageFormat, max_pixels: u64) -> io::Result<RgbaImage> {
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(too_large());
     }
     if format == ImageFormat::WebP {
-        preflight_webp(&mut bytes)?;
+        preflight_webp(&mut bytes, max_pixels)?;
     }
 
     let mut limits = Limits::default();
@@ -65,7 +115,7 @@ pub(super) fn decode_image(file: File, format: ImageFormat) -> io::Result<RgbaIm
     reader.limits(limits.clone());
     let mut decoder = reader.into_decoder().map_err(decode_error)?;
     let (width, height) = decoder.dimensions();
-    check_dimensions(width, height)?;
+    check_dimensions(width, height, max_pixels)?;
     limits
         .reserve(decoder.total_bytes())
         .map_err(decode_error)?;
@@ -76,14 +126,14 @@ pub(super) fn decode_image(file: File, format: ImageFormat) -> io::Result<RgbaIm
     Ok(image.into_rgba8())
 }
 
-fn check_dimensions(width: u32, height: u32) -> io::Result<()> {
-    if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
+fn check_dimensions(width: u32, height: u32, max_pixels: u64) -> io::Result<()> {
+    if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > max_pixels {
         return Err(too_large());
     }
     Ok(())
 }
 
-fn preflight_webp(bytes: &mut Vec<u8>) -> io::Result<()> {
+fn preflight_webp(bytes: &mut Vec<u8>, max_pixels: u64) -> io::Result<()> {
     let length = bytes
         .get(4..8)
         .and_then(<[u8]>::first_chunk::<4>)
@@ -91,12 +141,16 @@ fn preflight_webp(bytes: &mut Vec<u8>) -> io::Result<()> {
     let end = (u32::from_le_bytes(*length) as usize)
         .checked_add(8)
         .ok_or_else(invalid_webp)?;
-    check_webp_chunks(bytes.get(12..end).ok_or_else(invalid_webp)?, true)?;
+    check_webp_chunks(
+        bytes.get(12..end).ok_or_else(invalid_webp)?,
+        true,
+        max_pixels,
+    )?;
     bytes.truncate(end);
     Ok(())
 }
 
-fn check_webp_chunks(mut chunks: &[u8], top_level: bool) -> io::Result<()> {
+fn check_webp_chunks(mut chunks: &[u8], top_level: bool, max_pixels: u64) -> io::Result<()> {
     while !chunks.is_empty() {
         let Some(([a, b, c, d, l0, l1, l2, l3], payload)) = chunks.split_first_chunk::<8>() else {
             return Err(invalid_webp());
@@ -112,10 +166,10 @@ fn check_webp_chunks(mut chunks: &[u8], top_level: bool) -> io::Result<()> {
                 };
                 let width = u32::from(u16::from_le_bytes([*w0, *w1]) & 0x3fff);
                 let height = u32::from(u16::from_le_bytes([*h0, *h1]) & 0x3fff);
-                check_dimensions(width, height)?;
+                check_dimensions(width, height, max_pixels)?;
             }
             [b'A', b'N', b'M', b'F'] if top_level => {
-                check_webp_chunks(chunk.get(16..).ok_or_else(invalid_webp)?, false)?;
+                check_webp_chunks(chunk.get(16..).ok_or_else(invalid_webp)?, false, max_pixels)?;
             }
             _ => {}
         }
@@ -163,16 +217,22 @@ mod tests {
     }
 
     #[test]
-    fn decodes_jpeg_gif_bmp_and_webp() {
+    fn decodes_supported_raster_formats() {
         let sample = DynamicImage::ImageRgb8(RgbImage::from_pixel(3, 2, Rgb([230, 70, 12])));
         for format in [
             ImageFormat::Jpeg,
             ImageFormat::Gif,
             ImageFormat::Bmp,
+            ImageFormat::Ico,
+            ImageFormat::Tiff,
             ImageFormat::WebP,
         ] {
             let mut file = tempfile::tempfile().unwrap();
-            sample.write_to(&mut file, format).unwrap();
+            if format == ImageFormat::Ico {
+                sample.to_rgba8().write_to(&mut file, format).unwrap();
+            } else {
+                sample.write_to(&mut file, format).unwrap();
+            }
             file.rewind().unwrap();
             let mut header = [0; 18];
             file.read_exact(&mut header).unwrap();
@@ -192,7 +252,7 @@ mod tests {
     #[test]
     fn rejects_encoded_and_decoded_size_limits() {
         let file = tempfile::tempfile().unwrap();
-        file.set_len(MAX_ENCODED_BYTES + 1).unwrap();
+        file.set_len(MAX_IMAGE_BYTES + 1).unwrap();
         assert_eq!(
             decode_image(File::from_std(file), ImageFormat::Png)
                 .unwrap_err()

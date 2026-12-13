@@ -1,5 +1,25 @@
 use super::*;
+use crate::files::{MAX_SVG_BYTES, svg_image};
 use gpui_kit::component::scroll::ScrollbarAxis;
+
+#[derive(Default)]
+pub(super) enum SvgView {
+    #[default]
+    Source,
+    Loading(Arc<AtomicBool>),
+    Image(Arc<RenderImage>, (u32, u32)),
+    Failed(&'static str),
+}
+
+impl FilesPage {
+    pub(super) fn set_svg_view(&mut self, view: SvgView, cx: &mut App) {
+        match std::mem::replace(&mut self.svg_view, view) {
+            SvgView::Loading(request) => request.store(true, Ordering::Release),
+            SvgView::Image(image, _) => cx.defer(move |cx| cx.drop_image(image, None)),
+            _ => {}
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ImageZoom {
@@ -65,6 +85,89 @@ impl ZoomAction {
 }
 
 impl FolderView {
+    pub(super) fn show_svg_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.files.document.as_ref() else {
+            return;
+        };
+        let source = doc
+            .original()
+            .map(|_| self.files.editor().read(cx).text().clone());
+        let scope = self.files.scope.clone();
+        let path = doc.path.clone();
+        let request = Arc::new(AtomicBool::new(false));
+        self.files
+            .set_svg_view(SvgView::Loading(request.clone()), cx);
+        self.files.image_zoom = ImageZoom::default();
+        let pending = request.clone();
+        let task = cx.background_executor().spawn(async move {
+            if pending.load(Ordering::Acquire) {
+                return SvgView::Source;
+            }
+            let image = match source {
+                Some(source) if source.len() as u64 > MAX_SVG_BYTES => {
+                    Err(io::ErrorKind::FileTooLarge.into())
+                }
+                Some(source) => svg_image(source.to_string().as_bytes()),
+                // The source editor may show only an excerpt of a long Base64 attribute.
+                None => scope
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+                    .and_then(|scope| scope.change_image(&path, true))
+                    .and_then(|image| image.ok_or_else(|| io::ErrorKind::InvalidData.into())),
+            };
+            match image {
+                Ok(image) => {
+                    let size = image.dimensions();
+                    SvgView::Image(raster_render_image(image, 2048), size)
+                }
+                Err(err) if err.kind() == io::ErrorKind::FileTooLarge => {
+                    SvgView::Failed("files_image_large")
+                }
+                Err(_) => SvgView::Failed("files_image_invalid"),
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            let _ = view.update(cx, |this, cx| {
+                if !request.load(Ordering::Acquire) {
+                    this.files.set_svg_view(result, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn svg_viewport(
+        &self,
+        toolbar: Toolbar,
+        cx: &Context<Self>,
+    ) -> (Toolbar, AnyElement) {
+        match &self.files.svg_view {
+            SvgView::Image(image, size) => (
+                self.image_zoom_toolbar(toolbar, *size, cx),
+                self.image_viewport(image, *size, cx),
+            ),
+            SvgView::Source => unreachable!("SVG viewport requested in source mode"),
+            view => (
+                toolbar,
+                div()
+                    .id("files-svg-message")
+                    .role(Role::Status)
+                    .track_focus(self.files.preview_focus())
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus_visible(|style| style.border_color(cx.theme().ring))
+                    .p_4()
+                    .child(Label::new(message(match view {
+                        SvgView::Failed(key) => key,
+                        _ => "files_busy",
+                    })))
+                    .into_any_element(),
+            ),
+        }
+    }
+
     pub(super) fn image_zoom_toolbar(
         &self,
         mut toolbar: Toolbar,

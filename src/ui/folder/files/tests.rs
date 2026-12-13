@@ -1,11 +1,16 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
 };
 
-use super::{ExpectedFile, FileScope, FilesPage, editor_soft_wrap};
-use crate::git::repository::RefreshQueue;
+use super::{ChangeStatus, ExpectedFile, FileScope, FilesPage, Node, editor_soft_wrap, git_status};
+use crate::git::{
+    changes::ChangeList,
+    diff::FileStatus,
+    repository::{RefreshQueue, Worktree},
+    support::GitFixture,
+};
 
 #[test]
 fn file_action_keeps_the_snapshot_from_the_save_before_navigation() {
@@ -32,6 +37,88 @@ fn editor_wrap_is_bounded_for_ascii_and_font_fallback() {
     assert!(editor_soft_wrap(&"a".repeat(8 * 1024)));
     assert!(!editor_soft_wrap(&"a".repeat(8 * 1024 + 1)));
     assert!(!editor_soft_wrap(&"中文\n".repeat(600)));
+}
+
+#[test]
+fn changed_only_keeps_ancestors_and_uses_the_worktree_status() {
+    let fixture = GitFixture::new();
+    let repo = &fixture.repo;
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(repo.join("src/edited"), "original\n").unwrap();
+    fs::write(repo.join("src/clean"), "original\n").unwrap();
+    fixture.git(repo, ["add", "src"]);
+    fixture.git(repo, ["commit", "-m", "Track files"]);
+    fs::write(repo.join("src/edited"), "edited\n").unwrap();
+    fs::write(repo.join("src/added"), "added\n").unwrap();
+    fixture.git(repo, ["add", "src/added"]);
+    fs::write(repo.join("src/untracked"), "new\n").unwrap();
+    fs::create_dir_all(repo.join("src/empty/nested")).unwrap();
+
+    let tree = Worktree::discover(repo).unwrap();
+    let changes = ChangeList::read(&tree, &Default::default()).unwrap();
+    let (refresh, _) = RefreshQueue::channel();
+    let scope = FileScope::new(fixture.root().to_owned(), vec![tree], refresh).unwrap();
+    let mut page = FilesPage::default();
+    page.git_changes
+        .insert("repo".into(), Arc::new(Node::from_changes(&changes)));
+    scope
+        .list_tree(
+            &Default::default(),
+            |path| git_status(&page.git_changes, path).is_some(),
+            |path, entries| {
+                page.dirs.insert(path, entries);
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        page.dirs.keys().map(PathBuf::as_path).collect::<Vec<_>>(),
+        ["", "repo", "repo/src"].map(Path::new),
+    );
+    assert_eq!(
+        git_status(&page.git_changes, Path::new("repo/src/edited")),
+        Some(ChangeStatus::Tracked(FileStatus::Modified)),
+    );
+    assert_eq!(
+        git_status(&page.git_changes, Path::new("repo/src/added")),
+        Some(ChangeStatus::Tracked(FileStatus::Added)),
+    );
+    assert_eq!(
+        git_status(&page.git_changes, Path::new("repo/src/untracked")),
+        Some(ChangeStatus::Untracked),
+    );
+
+    page.changed_only = true;
+    page.rebuild_tree();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].1.entry.path, Path::new("repo"));
+    page.expanded = ["repo", "repo/src"].map(PathBuf::from).into();
+    page.rebuild_tree();
+    assert_eq!(
+        page.rows
+            .iter()
+            .map(|(_, row)| row.entry.path.as_path())
+            .collect::<Vec<_>>(),
+        [
+            "repo",
+            "repo/src",
+            "repo/src/added",
+            "repo/src/edited",
+            "repo/src/untracked"
+        ]
+        .map(Path::new),
+    );
+    page.cursor = 3;
+    page.changed_only = false;
+    page.rebuild_tree();
+    assert_eq!(
+        page.rows[page.cursor].1.entry.path,
+        Path::new("repo/src/edited")
+    );
+    assert!(
+        page.rows
+            .iter()
+            .any(|(_, row)| row.entry.path == Path::new("repo/src/clean"))
+    );
 }
 
 #[test]

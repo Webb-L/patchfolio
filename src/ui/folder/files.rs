@@ -1,9 +1,11 @@
+use super::changes::{ChangeStatus, Node};
 use super::*;
 use crate::{
     files::{
         DirectoryEntry, EntryKind, FilePreview, FileScope, ListedEntry, SearchHit, TextDocument,
+        svg_path,
     },
-    ui::{context_menu, theme},
+    ui::{context_menu, preview::raster_render_image, theme},
 };
 use gpui_kit::{
     base::Toolbar,
@@ -27,6 +29,7 @@ mod inline_blame;
 mod markdown;
 mod search;
 
+use image_preview::SvgView;
 use search::SearchPage;
 
 type AfterSave = Box<dyn FnOnce(&mut FolderView, &mut Window, &mut Context<FolderView>)>;
@@ -62,6 +65,14 @@ impl Document {
     fn original(&self) -> Option<&TextDocument> {
         self.content.original()
     }
+
+    fn has_svg_preview(&self) -> bool {
+        svg_path(&self.path)
+            && matches!(
+                self.content.as_ref(),
+                DocumentContent::Text(_) | DocumentContent::Large(..)
+            )
+    }
 }
 
 impl DocumentContent {
@@ -88,19 +99,6 @@ impl DocumentContent {
     }
 }
 
-fn raster_render_image(mut rgba: ::image::RgbaImage, max_edge: u32) -> Arc<RenderImage> {
-    if rgba.width() > max_edge || rgba.height() > max_edge {
-        rgba = ::image::DynamicImage::ImageRgba8(rgba)
-            .thumbnail(max_edge, max_edge)
-            .into_rgba8();
-    }
-    // GPUI's sprite atlas takes BGRA.
-    for pixel in rgba.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Arc::new(RenderImage::new([::image::Frame::new(rgba)]))
-}
-
 #[derive(Default)]
 pub(super) struct FilesPage {
     source: Option<Source>,
@@ -114,6 +112,9 @@ pub(super) struct FilesPage {
     loading: BTreeMap<PathBuf, u64>,
     directory_request: u64,
     directory_cancel: Arc<AtomicBool>,
+    expanding: Option<Arc<AtomicBool>>,
+    git_changes: BTreeMap<PathBuf, Arc<Node>>,
+    changed_only: bool,
     rows: Vec<(usize, ListedEntry)>,
     cursor: usize,
     tree_hidden: bool,
@@ -124,6 +125,7 @@ pub(super) struct FilesPage {
     inline_blame: inline_blame::InlineBlame,
     editor_unwrapped: bool,
     image_zoom: image_preview::ImageZoom,
+    svg_view: SvgView,
     writing: bool,
     retry: Option<(FileAction, Option<ExpectedFile>, String)>,
     notice: Option<SharedString>,
@@ -136,7 +138,11 @@ pub(super) struct FilesPage {
 impl Drop for FilesPage {
     fn drop(&mut self) {
         self.directory_cancel.store(true, Ordering::Release);
+        self.stop_expansion();
         cancel(&mut self.read);
+        if let SvgView::Loading(request) = &self.svg_view {
+            request.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -144,6 +150,19 @@ fn cancel(request: &mut Option<Arc<AtomicBool>>) {
     if let Some(request) = request.take() {
         request.store(true, Ordering::Release);
     }
+}
+
+fn git_status(changes: &BTreeMap<PathBuf, Arc<Node>>, path: &Path) -> Option<ChangeStatus> {
+    path.ancestors()
+        .find_map(|root| {
+            let outline = changes.get(root)?;
+            outline.status_at(path.strip_prefix(root).ok()?)
+        })
+        .or_else(|| {
+            // A workspace folder can also be an ancestor of a changed worktree.
+            let (root, _) = changes.range(path.to_owned()..).next()?;
+            root.starts_with(path).then_some(ChangeStatus::Directory)
+        })
 }
 
 fn button(id: &'static str, key: &'static str) -> Button {
@@ -174,6 +193,7 @@ fn editor_soft_wrap(text: &str) -> bool {
 impl FilesPage {
     fn set_document(&mut self, document: Option<Document>, cx: &mut App) {
         self.clear_inline_blame(cx);
+        self.set_svg_view(SvgView::Source, cx);
         self.image_zoom = Default::default();
         if let Some(previous) = std::mem::replace(&mut self.document, document)
             && let DocumentContent::Image(image, _) = previous.content.as_ref()
@@ -222,20 +242,31 @@ impl FilesPage {
             })
     }
 
+    fn showing_svg(&self) -> bool {
+        !matches!(self.svg_view, SvgView::Source)
+    }
+
     fn reset_tree(&mut self) {
+        self.stop_expansion();
         std::mem::take(&mut self.directory_cancel).store(true, Ordering::Release);
         self.dirs.clear();
         self.expanded.clear();
         self.loading.clear();
+        self.git_changes.clear();
         self.rows.clear();
         self.cursor = 0;
     }
 
     fn rebuild_tree(&mut self) {
+        let current = self
+            .rows
+            .get(self.cursor)
+            .map(|(_, row)| row.entry.path.clone());
         self.rows.clear();
         let Some(root) = self.dirs.get(Path::new("")) else {
             return;
         };
+        let mut cursor = None;
         let mut stack = vec![(0, root.iter())];
         while let Some((depth, entries)) = stack.last_mut() {
             let Some(entry) = entries.next() else {
@@ -243,15 +274,25 @@ impl FilesPage {
                 continue;
             };
             let depth = *depth;
-            self.rows.push((depth, entry.clone()));
             let path = &entry.entry.path;
+            if self.changed_only && git_status(&self.git_changes, path).is_none() {
+                continue;
+            }
+            if current.as_ref() == Some(path) {
+                cursor = Some(self.rows.len());
+            }
+            self.rows.push((depth, entry.clone()));
             if self.expanded.contains(path)
                 && let Some(children) = self.dirs.get(path)
             {
                 stack.push((depth + 1, children.iter()));
             }
         }
-        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        self.cursor = cursor.unwrap_or_else(|| self.cursor.min(self.rows.len().saturating_sub(1)));
+    }
+
+    pub(super) fn stop_expansion(&mut self) {
+        cancel(&mut self.expanding);
     }
 
     fn finish_directory_reads(
@@ -383,6 +424,7 @@ impl FolderView {
         self.files.retry = None;
         self.files.reset_tree();
         cancel(&mut self.files.read);
+        self.files.set_svg_view(SvgView::Source, cx);
         self.files.clear_inline_blame(cx);
         self.files.search.invalidate();
         self.files.markdown.invalidate(cx);
@@ -419,6 +461,7 @@ impl FolderView {
         if self.files.source.as_ref() == Some(&source) {
             return;
         }
+        self.files.stop_expansion();
         if self
             .files
             .source
@@ -428,6 +471,7 @@ impl FolderView {
             self.invalidate_files(cx);
         }
         self.files.source = Some(source.clone());
+        self.sync_files_git_status();
         self.files.scope_loading = true;
         self.files.scope_request = self.files.scope_request.wrapping_add(1);
         let request = self.files.scope_request;
@@ -514,11 +558,142 @@ impl FolderView {
     }
 
     fn reload_file_dirs(&mut self, paths: BTreeSet<PathBuf>, cx: &mut Context<Self>) {
+        if !paths.is_empty() && self.files.expanding.is_some() {
+            self.files.stop_expansion();
+            cx.notify();
+        }
         // Refreshes need a read that started after the requested change.
         for path in &paths {
             self.files.loading.remove(path);
         }
         self.list_file_dirs(paths, cx);
+    }
+
+    fn set_all_file_dirs(&mut self, collapse: bool, cx: &mut Context<Self>) {
+        self.files.stop_expansion();
+        if collapse {
+            self.files.expanded.clear();
+            self.update_expanded_tree(cx);
+            return;
+        }
+        let Some(scope) = self.files.scope.clone() else {
+            return;
+        };
+        let filter = self
+            .files
+            .changed_only
+            .then(|| self.files.git_changes.clone());
+        let request = Arc::new(AtomicBool::new(false));
+        self.files.expanding = Some(request.clone());
+        self.files.notice = None;
+        let cancelled = request.clone();
+        let task = cx.background_executor().spawn(async move {
+            let mut directories = BTreeMap::new();
+            let result = scope.list_tree(
+                &cancelled,
+                |path| {
+                    filter
+                        .as_ref()
+                        .is_none_or(|changes| git_status(changes, path).is_some())
+                },
+                |path, entries| {
+                    directories.insert(path, entries);
+                },
+            );
+            (directories, result)
+        });
+        cx.spawn(async move |view, cx| {
+            let (directories, result) = task.await;
+            let _ = view.update(cx, |this, cx| {
+                if request.load(Ordering::Acquire) {
+                    return;
+                }
+                this.files.expanding = None;
+                for (path, entries) in directories {
+                    this.files.loading.remove(&path);
+                    if !path.as_os_str().is_empty() {
+                        this.files.expanded.insert(path.clone());
+                    }
+                    this.files.dirs.insert(path, entries);
+                }
+                if let Err(error) = result {
+                    this.files.notice = Some(failed(error));
+                }
+                this.update_expanded_tree(cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn update_expanded_tree(&mut self, cx: &mut Context<Self>) {
+        self.files.rebuild_tree();
+        if let Some(scroll) = &self.files.tree_scroll
+            && !self.files.rows.is_empty()
+        {
+            scroll.scroll_to_item(self.files.cursor, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sync_files_git_status(&mut self) {
+        let Some(source) = &self.files.source else {
+            return;
+        };
+        self.files.git_changes = self
+            .members
+            .iter()
+            .filter(|member| member.present && member.outline.file_count() > 0)
+            .filter_map(|member| {
+                let path = member.tree.root_path.strip_prefix(&source.root).ok()?;
+                Some((path.to_owned(), member.outline.clone()))
+            })
+            .collect();
+        if self.files.changed_only {
+            self.files.rebuild_tree();
+        }
+    }
+
+    pub(super) fn reload_file_dirs_after_git(
+        &mut self,
+        batch: &RefreshBatch,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = &self.files.source else {
+            return;
+        };
+        if self.dashboard || self.entry != Entry::Files {
+            return;
+        }
+        let affected: Vec<_> = source
+            .worktrees
+            .iter()
+            .filter(|tree| {
+                batch.worktrees.contains(*tree) || batch.repositories.contains(&tree.common_git_dir)
+            })
+            .filter_map(|tree| tree.root_path.strip_prefix(&source.root).ok())
+            .collect();
+        let mut paths: BTreeSet<_> = self
+            .files
+            .dirs
+            .keys()
+            .chain(self.files.loading.keys())
+            .filter(|path| {
+                affected
+                    .iter()
+                    .any(|root| path.starts_with(root) || root.starts_with(path))
+            })
+            .cloned()
+            .collect();
+        paths.retain(|path| {
+            if path.as_os_str().is_empty() || self.files.expanded.contains(path) {
+                return true;
+            }
+            self.files.dirs.remove(path);
+            self.files.loading.remove(path);
+            false
+        });
+        self.reload_file_dirs(paths, cx);
     }
 
     pub(in crate::ui) fn open_file_path(
@@ -635,6 +810,15 @@ impl FolderView {
                             .map(|document| document.text.clone())
                             .unwrap_or_default();
                         this.load_editor_text(text, position, w, cx);
+                        if position.is_none()
+                            && this
+                                .files
+                                .document
+                                .as_ref()
+                                .is_some_and(Document::has_svg_preview)
+                        {
+                            this.show_svg_preview(cx);
+                        }
                         this.focus_file_document(w, cx);
                     }
                     Err(error) => {
@@ -688,6 +872,7 @@ impl FolderView {
     fn focus_file_document(&self, w: &mut Window, cx: &App) {
         let has_editor = self.files.document.as_ref().is_some_and(|doc| {
             doc.original().is_some()
+                && !self.files.showing_svg()
                 && !(markdown::markdown_path(&doc.path) && self.files.markdown.preview_only(w))
         });
         let focus = if has_editor {
@@ -911,6 +1096,7 @@ impl FolderView {
     ) {
         match entry.kind {
             EntryKind::Directory => {
+                self.files.stop_expansion();
                 if !self.files.expanded.remove(&entry.path) {
                     self.files.expanded.insert(entry.path.clone());
                     if !self.files.dirs.contains_key(&entry.path) {
@@ -988,7 +1174,9 @@ impl FolderView {
     }
 
     fn file_tree(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let keyboard_active = self.files.tree_focus().is_focused(w);
+        let tree_focused = self.files.tree_focus().is_focused(w);
+        let keyboard_active = tree_focused && w.last_input_was_keyboard();
+        let palette = theme::active_palette(cx);
         let scroll = self
             .files
             .tree_scroll
@@ -1003,11 +1191,29 @@ impl FolderView {
             .min_h_0()
             .flex_1()
             .relative()
+            .when(
+                self.files.changed_only
+                    && self.files.rows.is_empty()
+                    && self.files.dirs.contains_key(Path::new("")),
+                |tree| {
+                    tree.child(
+                        Label::new(message("files_no_git_changes"))
+                            .px_2()
+                            .py_1()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                },
+            )
             .child(
                 uniform_list(
                     "files-directory-list",
                     self.files.rows.len(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                        let document = this
+                            .files
+                            .document
+                            .as_ref()
+                            .filter(|doc| doc.generation == this.files.generation);
                         range
                             .filter_map(|index| {
                                 this.files.rows.get(index).map(|(depth, row)| {
@@ -1020,29 +1226,46 @@ impl FolderView {
                                         .into_owned();
                                     let open = this.files.expanded.contains(&entry.path);
                                     let selected =
-                                        this.files.document.as_ref().is_some_and(|doc| {
-                                            doc.generation == this.files.generation
-                                                && doc.path == entry.path
-                                        });
+                                        document.is_some_and(|doc| doc.path == entry.path);
                                     let directory = entry.kind == EntryKind::Directory;
-                                    let foreground = theme::file_tree_foreground(
-                                        cx.theme(),
-                                        row.hidden,
-                                        row.ignored,
-                                    );
-                                    let status = match (row.hidden, row.ignored) {
-                                        (true, true) => Some(
-                                            format!(
-                                                "{} · {}",
-                                                message("files_hidden"),
-                                                message("files_matches_ignore"),
+                                    let git_status =
+                                        git_status(&this.files.git_changes, &entry.path);
+                                    let colors = git_status
+                                        .map(|status| status.colors(cx.theme().is_dark(), palette));
+                                    let foreground = colors.map_or_else(
+                                        || {
+                                            theme::file_tree_foreground(
+                                                cx.theme(),
+                                                row.hidden,
+                                                row.ignored,
                                             )
-                                            .into(),
-                                        ),
-                                        (true, false) => Some(message("files_hidden")),
-                                        (false, true) => Some(message("files_matches_ignore")),
-                                        (false, false) => None,
-                                    };
+                                        },
+                                        |(_, foreground)| foreground,
+                                    );
+                                    let mut details = Vec::new();
+                                    if let Some(status) = git_status {
+                                        details.push(message(status.label().1));
+                                    }
+                                    if row.hidden {
+                                        details.push(message("files_hidden"));
+                                    }
+                                    if row.ignored {
+                                        details.push(message("files_matches_ignore"));
+                                    }
+                                    let details =
+                                        (!details.is_empty()).then(|| details.join(" · "));
+                                    let path = path_label(&entry.path);
+                                    let active_row = tree_focused && this.files.cursor == index;
+                                    let current = selected || active_row;
+                                    let marked = selected || (active_row && document.is_none());
+                                    let focused = keyboard_active && active_row;
+                                    let theme = cx.theme();
+                                    let [fill, hover, pressed] = theme::file_tree_row_colors(
+                                        colors.map_or(theme.sidebar, |(bg, _)| bg),
+                                        theme.foreground,
+                                        current,
+                                        row.ignored && colors.is_none(),
+                                    );
                                     let icon = match entry.kind {
                                         EntryKind::Directory if open => {
                                             assets::IconName::FolderOpen
@@ -1054,55 +1277,88 @@ impl FolderView {
                                     let click = entry.clone();
                                     let menu = this.file_entry_menu(entry.clone(), cx);
                                     context_menu::attach(
-                                        Button::new(("files-tree-row", index))
-                                            .ghost()
-                                            .w_full()
-                                            .h(px(30.))
-                                            .pl(px(8. + 14. * *depth as f32))
-                                            .tab_stop(false)
-                                            .selected(selected)
-                                            .toggled(selected || this.files.cursor == index)
+                                        h_flex()
+                                            .id(("files-tree-row", index))
+                                            .role(Role::TreeItem)
+                                            .aria_level(*depth + 1)
+                                            .aria_label(path)
+                                            .aria_selected(selected)
+                                            .when(active_row, |row| row.aria_active_descendant())
                                             .when(directory, |row| row.aria_expanded(open))
-                                            .when(
-                                                keyboard_active && this.files.cursor == index,
-                                                |row| row.border_1().border_color(cx.theme().ring),
-                                            )
-                                            // Button centers its standard label. Let the full-width
-                                            // row lay out the indentation, disclosure, and name.
-                                            .child(
-                                                h_flex()
-                                                    .w_full()
-                                                    .min_w_0()
-                                                    .gap_2()
-                                                    .child(div().w(px(12.)).flex_none().when(
-                                                        directory,
-                                                        |slot| {
-                                                            slot.child(
-                                                                Icon::new(if open {
-                                                                    assets::IconName::ChevronDown
-                                                                } else {
-                                                                    assets::IconName::ChevronRight
-                                                                })
-                                                                .size(px(12.)),
-                                                            )
-                                                        },
-                                                    ))
-                                                    .child(
-                                                        Icon::new(icon)
-                                                            .size(px(15.))
-                                                            .text_color(foreground)
-                                                            .flex_none(),
+                                            .w_full()
+                                            .h(FILE_TREE_ROW_HEIGHT)
+                                            .min_w_0()
+                                            .relative()
+                                            .gap_2()
+                                            .pl(px(5. + (*depth).min(14) as f32 * 13.))
+                                            .pr(px(7.))
+                                            .cursor_pointer()
+                                            .bg(fill)
+                                            .hover(|row| row.bg(hover))
+                                            .active(|row| row.bg(pressed))
+                                            .border_1()
+                                            .border_color(if focused {
+                                                theme.ring
+                                            } else {
+                                                transparent_black()
+                                            })
+                                            .when(marked, |row| {
+                                                row.child(
+                                                    div()
+                                                        .absolute()
+                                                        .left(px(2.))
+                                                        .top_1()
+                                                        .bottom_1()
+                                                        .w(px(2.))
+                                                        .rounded_full()
+                                                        .bg(theme.primary),
+                                                )
+                                            })
+                                            .child(div().w(px(12.)).flex_none().when(
+                                                directory,
+                                                |slot| {
+                                                    slot.child(
+                                                        Icon::new(if open {
+                                                            assets::IconName::ChevronDown
+                                                        } else {
+                                                            assets::IconName::ChevronRight
+                                                        })
+                                                        .size(px(12.))
+                                                        .text_color(foreground),
                                                     )
-                                                    .child(
-                                                        Label::new(name)
-                                                            .text_color(foreground)
-                                                            .min_w_0()
-                                                            .truncate(),
-                                                    ),
+                                                },
+                                            ))
+                                            .child(
+                                                Icon::new(icon)
+                                                    .size(px(15.))
+                                                    .text_color(foreground)
+                                                    .flex_none(),
                                             )
-                                            .accessibility_label(path_label(&entry.path))
-                                            .when_some(status, |button, status| {
-                                                button.tooltip(status)
+                                            .child(
+                                                Label::new(name)
+                                                    .text_color(foreground)
+                                                    .min_w_0()
+                                                    .truncate(),
+                                            )
+                                            .when_some(git_status, |row, status| {
+                                                let symbol = status.label().0;
+                                                row.when(!symbol.is_empty(), |row| {
+                                                    row.child(
+                                                        Label::new(symbol)
+                                                            .ml_auto()
+                                                            .flex_none()
+                                                            .text_xs()
+                                                            .text_color(foreground),
+                                                    )
+                                                })
+                                            })
+                                            .when_some(details, |row, details| {
+                                                let details: SharedString = details.into();
+                                                row.aria_description(details.clone()).tooltip(
+                                                    move |w, cx| {
+                                                        Tooltip::new(details.clone()).build(w, cx)
+                                                    },
+                                                )
                                             })
                                             .on_click(cx.listener(move |this, _, w, cx| {
                                                 this.files.cursor = index;
@@ -1127,20 +1383,19 @@ impl FolderView {
         self.ensure_files_scope(w, cx);
         self.ensure_markdown(cx);
         let narrow = w.viewport_size().width < px(880.);
-        let root = self.files.source.as_ref().map(|source| {
-            let path = dunce::simplified(&source.root);
-            (
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-                    .into_owned(),
-                path_label(path),
-            )
-        });
         let navigation = !narrow || !self.files.tree_hidden;
         let editor = !narrow || !navigation;
         let searching = self.files_search_visible(w);
         let busy = self.file_navigation_busy();
+        let can_expand = !self.files.scope_loading
+            && self.files.scope.is_some()
+            && self.files.expanding.is_none()
+            && self
+                .files
+                .rows
+                .iter()
+                .any(|(_, row)| row.entry.kind == EntryKind::Directory);
+        let can_collapse = self.files.expanding.is_some() || !self.files.expanded.is_empty();
         div()
             .id("files-page")
             .flex()
@@ -1197,9 +1452,22 @@ impl FolderView {
                             ),
                     )
                     .child(
+                        Button::new("files-changed-only")
+                            .ghost()
+                            .icon(assets::IconName::ListFilter)
+                            .label(message("files_changed_only"))
+                            .selected(self.files.changed_only)
+                            .toggled(self.files.changed_only)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.files.stop_expansion();
+                                this.files.changed_only = !this.files.changed_only;
+                                this.update_expanded_tree(cx);
+                            })),
+                    )
+                    .child(
                         h_flex()
                             .ml_auto()
-                            .gap_1()
+                            .gap_2()
                             .child(
                                 file_icon_button(
                                     "files-new-root",
@@ -1241,8 +1509,53 @@ impl FolderView {
                                     assets::IconName::RefreshCw,
                                 )
                                 .disabled(busy)
-                                .on_click(cx.listener(|this, _, w, cx| this.refresh_files(w, cx))),
-                            ),
+                                .on_click(cx.listener(
+                                    |this, _, w, cx| {
+                                        if let Some(source) = &this.files.source {
+                                            let root = source.root.clone();
+                                            for i in 0..this.members.len() {
+                                                let member = &this.members[i];
+                                                if member.present
+                                                    && member.tree.root_path.starts_with(&root)
+                                                {
+                                                    this.refresh_member(i, cx);
+                                                }
+                                            }
+                                        }
+                                        this.refresh_files(w, cx);
+                                    },
+                                )),
+                            )
+                            .when(navigation, |actions| {
+                                actions.children(
+                                    [
+                                        (
+                                            "files-expand-all",
+                                            "tree_expand_all",
+                                            assets::IconName::ListChevronsUpDown,
+                                            false,
+                                            can_expand,
+                                        ),
+                                        (
+                                            "files-collapse-all",
+                                            "tree_collapse_all",
+                                            assets::IconName::ListChevronsDownUp,
+                                            true,
+                                            can_collapse,
+                                        ),
+                                    ]
+                                    .map(
+                                        |(id, label, icon, collapse, enabled)| {
+                                            file_icon_button(id, label, icon)
+                                                .small()
+                                                .disabled(!enabled)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.set_all_file_dirs(collapse, cx);
+                                                }))
+                                        },
+                                    ),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -1266,48 +1579,7 @@ impl FolderView {
                                         .border_r_1()
                                         .border_color(cx.theme().border)
                                 })
-                                .when_some(root, |pane, (name, path)| {
-                                    pane.child(
-                                        h_flex()
-                                            .id("files-root")
-                                            .gap_2()
-                                            .px_3()
-                                            .py_2()
-                                            .border_b_1()
-                                            .border_color(cx.theme().sidebar_border)
-                                            .child(
-                                                Icon::new(assets::IconName::FolderOpen)
-                                                    .size(px(17.))
-                                                    .flex_none(),
-                                            )
-                                            .child(
-                                                v_flex()
-                                                    .min_w_0()
-                                                    .child(
-                                                        Label::new(name)
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .truncate(),
-                                                    )
-                                                    .child(
-                                                        Label::new(path.clone())
-                                                            .text_size(px(12.))
-                                                            .text_color(cx.theme().muted_foreground)
-                                                            .truncate(),
-                                                    ),
-                                            )
-                                            .tooltip(move |w, cx| {
-                                                Tooltip::new(path.clone()).build(w, cx)
-                                            }),
-                                    )
-                                })
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .px_2()
-                                        .py_1()
-                                        .child(self.file_tree(w, cx)),
-                                ),
+                                .child(self.file_tree(w, cx)),
                         )
                     })
                     .when(editor, |d| {
@@ -1334,11 +1606,15 @@ impl FolderView {
         } else {
             (false, None)
         };
-        let progress = (self.files.scope_loading
-            || self.files.read.is_some()
-            || self.file_navigation_busy()
-            || search_busy)
-            .then(|| message("files_busy"));
+        let progress = if self.files.expanding.is_some() {
+            Some(message("files_expanding_tree"))
+        } else {
+            (self.files.scope_loading
+                || self.files.read.is_some()
+                || self.file_navigation_busy()
+                || search_busy)
+                .then(|| message("files_busy"))
+        };
         let file_notice = self
             .files
             .notice
@@ -1461,6 +1737,7 @@ impl FolderView {
                 let dirty = this.files.dirty(cx);
                 match updated {
                     Ok(content) if !dirty => {
+                        let preview_svg = this.files.showing_svg();
                         let text = content
                             .original()
                             .map(|doc| doc.text.clone())
@@ -1478,6 +1755,15 @@ impl FolderView {
                             cx,
                         );
                         this.load_editor_text(text, None, w, cx);
+                        if preview_svg
+                            && this
+                                .files
+                                .document
+                                .as_ref()
+                                .is_some_and(Document::has_svg_preview)
+                        {
+                            this.show_svg_preview(cx);
+                        }
                     }
                     _ => this.files.notice = Some(message("files_stale")),
                 }
@@ -1568,20 +1854,86 @@ impl FolderView {
                     Label::new(message("files_modified")).text_color(cx.theme().muted_foreground),
                 )
             });
+        let showing_svg = self.files.showing_svg();
+        toolbar = toolbar.when(doc.has_svg_preview(), |toolbar| {
+            toolbar.child(
+                Button::new("files-toggle-svg")
+                    .ghost()
+                    .label(message(if showing_svg {
+                        "preview_view_source"
+                    } else {
+                        "preview_view_image"
+                    }))
+                    .disabled(readonly)
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        if this.files.showing_svg() {
+                            this.files.set_svg_view(SvgView::Source, cx);
+                        } else {
+                            this.show_svg_preview(cx);
+                        }
+                        this.focus_file_document(w, cx);
+                        cx.notify();
+                    })),
+            )
+        });
         if doc.original().is_none() {
             return self.file_preview_panel(doc, toolbar, detached, cx);
         }
         let markdown = markdown::markdown_path(&doc.path);
-        toolbar = toolbar
-            .child(
-                Button::new("files-save")
-                    .when(dirty, |button| button.primary())
-                    .when(!dirty, |button| button.ghost())
-                    .icon(assets::IconName::Save)
-                    .label(message("files_save"))
-                    .disabled(detached || readonly || !dirty)
-                    .on_click(cx.listener(|this, _, w, cx| this.save_file(None, w, cx))),
-            )
+        toolbar = toolbar.child(
+            Button::new("files-save")
+                .when(dirty, |button| button.primary())
+                .when(!dirty, |button| button.ghost())
+                .icon(assets::IconName::Save)
+                .label(message("files_save"))
+                .disabled(detached || readonly || !dirty)
+                .on_click(cx.listener(|this, _, w, cx| this.save_file(None, w, cx))),
+        );
+        let (toolbar, body) = if showing_svg {
+            self.svg_viewport(toolbar, cx)
+        } else {
+            self.file_source_panel(doc, toolbar, readonly, w, cx)
+        };
+        div()
+            .id("files-document")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                let mods = event.keystroke.modifiers;
+                let preview_only = markdown && this.files.markdown.preview_only(w);
+                let search_shortcut =
+                    preview_only && mods.secondary(cx) && mods.number_of_modifiers() == 1;
+                match event.keystroke.key.as_str() {
+                    "f6" => this.focus_file_tree(w, cx),
+                    "s" if mods.platform || mods.control => this.save_file(None, w, cx),
+                    "f" if search_shortcut => this.search_in_file(false, w, cx),
+                    "h" if search_shortcut && !cfg!(target_os = "macos") => {
+                        this.search_in_file(true, w, cx)
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(toolbar)
+            .child(body)
+            .when(ignore::is_ignore_file(&doc.path), |d| {
+                d.child(self.ignore_panel(w, cx))
+            })
+            .into_any_element()
+    }
+
+    fn file_source_panel(
+        &self,
+        doc: &Document,
+        toolbar: Toolbar,
+        readonly: bool,
+        w: &mut Window,
+        cx: &Context<Self>,
+    ) -> (Toolbar, AnyElement) {
+        let toolbar = toolbar
             .child(
                 file_icon_button(
                     "files-find-editor",
@@ -1629,35 +1981,10 @@ impl FolderView {
                 ),
             self.editor_menu(readonly, cx),
         );
-        div()
-            .id("files-document")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
-                let mods = event.keystroke.modifiers;
-                let preview_only = markdown && this.files.markdown.preview_only(w);
-                let search_shortcut =
-                    preview_only && mods.secondary(cx) && mods.number_of_modifiers() == 1;
-                match event.keystroke.key.as_str() {
-                    "f6" => this.focus_file_tree(w, cx),
-                    "s" if mods.platform || mods.control => this.save_file(None, w, cx),
-                    "f" if search_shortcut => this.search_in_file(false, w, cx),
-                    "h" if search_shortcut && !cfg!(target_os = "macos") => {
-                        this.search_in_file(true, w, cx)
-                    }
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
-            .child(toolbar)
-            .child(self.markdown_document(doc, editor.into_any_element(), w, cx))
-            .when(ignore::is_ignore_file(&doc.path), |d| {
-                d.child(self.ignore_panel(w, cx))
-            })
-            .into_any_element()
+        (
+            toolbar,
+            self.markdown_document(doc, editor.into_any_element(), w, cx),
+        )
     }
 
     fn file_preview_panel(
@@ -1668,7 +1995,8 @@ impl FolderView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let path = doc.path.clone();
-        let image = matches!(doc.content.as_ref(), DocumentContent::Image(..));
+        let showing_svg = self.files.showing_svg();
+        let image = showing_svg || matches!(doc.content.as_ref(), DocumentContent::Image(..));
         let mut toolbar = toolbar.child(
             Button::new("files-open-system")
                 .ghost()
@@ -1681,51 +2009,57 @@ impl FolderView {
                     this.system_file_action(path.clone(), true, w, cx)
                 })),
         );
-        let body = match doc.content.as_ref() {
-            DocumentContent::Image(image, size) => {
-                toolbar = self.image_zoom_toolbar(toolbar, *size, cx);
-                self.image_viewport(image, *size, cx)
-            }
-            DocumentContent::Large(excerpt, location) => {
-                let wrap = crate::ui::preview::wrapping(cx);
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
+        let body = if showing_svg {
+            let (tools, preview) = self.svg_viewport(toolbar, cx);
+            toolbar = tools;
+            preview
+        } else {
+            match doc.content.as_ref() {
+                DocumentContent::Image(image, size) => {
+                    toolbar = self.image_zoom_toolbar(toolbar, *size, cx);
+                    self.image_viewport(image, *size, cx)
+                }
+                DocumentContent::Large(excerpt, location) => {
+                    let wrap = crate::ui::preview::wrapping(cx);
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .gap_2()
+                        .child(Label::new(match location {
+                            Some((line, column)) => {
+                                format!("{} · {line}:{column}", message("files_large_match")).into()
+                            }
+                            None if excerpt.is_some() => message("files_large_excerpt"),
+                            None => message("files_large_preview"),
+                        }))
+                        .when_some(excerpt.as_ref(), |pane, text| {
+                            pane.child(
+                                div()
+                                    .id("files-text-excerpt")
+                                    .min_h_0()
+                                    .flex_1()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .children(text.lines().map(|line| {
+                                        div().when(!wrap, |row| row.whitespace_nowrap()).child(
+                                            if line.is_empty() {
+                                                " ".to_owned()
+                                            } else {
+                                                line.to_owned()
+                                            },
+                                        )
+                                    }))
+                                    .overflow_scrollbar(),
+                            )
+                        })
+                        .into_any_element()
+                }
+                DocumentContent::External(key) => div()
                     .p_4()
-                    .gap_2()
-                    .child(Label::new(match location {
-                        Some((line, column)) => {
-                            format!("{} · {line}:{column}", message("files_large_match")).into()
-                        }
-                        None if excerpt.is_some() => message("files_large_excerpt"),
-                        None => message("files_large_preview"),
-                    }))
-                    .when_some(excerpt.as_ref(), |pane, text| {
-                        pane.child(
-                            div()
-                                .id("files-text-excerpt")
-                                .min_h_0()
-                                .flex_1()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .children(text.lines().map(|line| {
-                                    div().when(!wrap, |row| row.whitespace_nowrap()).child(
-                                        if line.is_empty() {
-                                            " ".to_owned()
-                                        } else {
-                                            line.to_owned()
-                                        },
-                                    )
-                                }))
-                                .overflow_scrollbar(),
-                        )
-                    })
-                    .into_any_element()
+                    .child(Label::new(message(key)))
+                    .into_any_element(),
+                DocumentContent::Text(_) => unreachable!("text is rendered in the editor"),
             }
-            DocumentContent::External(key) => div()
-                .p_4()
-                .child(Label::new(message(key)))
-                .into_any_element(),
-            DocumentContent::Text(_) => unreachable!("text is rendered in the editor"),
         };
         v_flex()
             .id("files-preview-document")

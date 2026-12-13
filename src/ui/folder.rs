@@ -56,6 +56,7 @@ const REPOSITORY_COLORS: [u32; 18] = [
     0x35a783, 0x8e73c3, 0xc2914e, 0x689fd0, 0xc07587, 0x71a859, 0xd4513c, 0x1d6fad, 0x967616,
     0xa74896, 0x257453, 0x76664f, 0xe18b30, 0x197e85, 0x6d4fad, 0x9b374c, 0x608924, 0x5371bd,
 ];
+const FILE_TREE_ROW_HEIGHT: Pixels = px(28.);
 
 #[derive(Default)]
 struct RepositoryColors {
@@ -95,7 +96,7 @@ struct Member {
     present: bool,
     changes: Option<Arc<ChangeList>>,
     counts: Option<ChangeCounts>,
-    outline: changes::Node,
+    outline: Arc<changes::Node>,
     waiting_for_watch: bool,
     reading: Option<bool>,
     pending: bool,
@@ -424,7 +425,9 @@ impl FolderView {
                                         let ready = problem.is_none();
                                         this.members[i].monitor_error = problem;
                                         if first || ready {
-                                            this.refresh_member(i, cx);
+                                            // Reconcile the initial list and any open preview after
+                                            // registration to catch changes made before coverage.
+                                            this.queue.refresh_worktree(&owner);
                                             this.invalidate_log(i, cx);
                                             this.refresh_dashboard_repo(
                                                 this.members[i].tree.common_git_dir.clone(),
@@ -445,7 +448,7 @@ impl FolderView {
                                 if std::mem::take(&mut this.members[i].waiting_for_watch)
                                     && this.members[i].present
                                 {
-                                    this.refresh_member(i, cx);
+                                    this.queue.refresh_worktree(&this.members[i].tree);
                                     this.invalidate_log(i, cx);
                                     this.refresh_dashboard_repo(
                                         this.members[i].tree.common_git_dir.clone(),
@@ -761,7 +764,6 @@ impl FolderView {
             (self.members.len() - 1, true)
         };
         if added {
-            // Register first so a change between discovery and the initial read is never missed.
             self.members[index].waiting_for_watch = self.membership.is_some();
             if register_watch {
                 self.monitor_members(Some(index));
@@ -769,10 +771,13 @@ impl FolderView {
             self.rebuild_tree();
             cx.notify();
         }
-        if (added || refresh_existing) && !self.members[index].waiting_for_watch {
+        if added || refresh_existing {
+            // Display status as repos are discovered while the watcher builds its plan.
             self.refresh_member(index, cx);
-            self.invalidate_log(index, cx);
-            self.refresh_dashboard_repo(self.members[index].tree.common_git_dir.clone(), cx);
+            if !self.members[index].waiting_for_watch {
+                self.invalidate_log(index, cx);
+                self.refresh_dashboard_repo(self.members[index].tree.common_git_dir.clone(), cx);
+            }
         }
         index
     }
@@ -822,9 +827,6 @@ impl FolderView {
     fn refresh_member(&mut self, i: usize, cx: &mut Context<Self>) {
         let visible = self.changes_detail_owner() == Some(i);
         let m = &mut self.members[i];
-        if m.waiting_for_watch {
-            return;
-        }
         if m.reading.is_some()
             || m.writing
             || m.detail
@@ -847,7 +849,7 @@ impl FolderView {
             } else {
                 (Arc::new(ChangeList::read(&tree, &stop)?), None)
             };
-            let outline = changes::Node::from_changes(&list);
+            let outline = Arc::new(changes::Node::from_changes(&list));
             let counts = ChangeCounts::read(&tree, &list);
             Ok::<_, crate::git::GitError>((list, outline, summary, counts))
         });
@@ -897,6 +899,7 @@ impl FolderView {
                     this.invalidate_log(i, cx);
                     this.refresh_dashboard_repo(this.members[i].tree.common_git_dir.clone(), cx);
                 }
+                this.sync_files_git_status();
                 this.rebuild_tree();
                 cx.notify();
             });
@@ -905,6 +908,7 @@ impl FolderView {
     }
     pub(super) fn refresh_changed(&mut self, batch: &RefreshBatch, cx: &mut Context<Self>) {
         self.refresh_inline_blame_after_git(batch, cx);
+        self.reload_file_dirs_after_git(batch, cx);
         let mut dashboard_repos = BTreeSet::new();
         for i in 0..self.members.len() {
             let m = &self.members[i];

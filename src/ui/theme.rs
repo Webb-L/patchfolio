@@ -135,6 +135,20 @@ pub(super) fn file_tree_foreground(theme: &Theme, hidden: bool, ignored: bool) -
     }
 }
 
+pub(super) fn file_tree_row_colors(
+    base: Hsla,
+    tint: Hsla,
+    current: bool,
+    ignored: bool,
+) -> [Hsla; 3] {
+    let strength = if ignored { 0.55 } else { 1. };
+    [
+        base.blend(tint.opacity(if current { 0.11 * strength } else { 0. })),
+        base.blend(tint.opacity(if current { 0.15 } else { 0.08 } * strength)),
+        base.blend(tint.opacity(0.18 * strength)),
+    ]
+}
+
 pub(super) fn apply(
     appearance: Appearance,
     palette: ThemePalette,
@@ -398,9 +412,11 @@ impl Palette {
 mod tests {
     use super::{
         HIDDEN_FILE_OPACITY, HIDDEN_IGNORED_FILE_OPACITY, IGNORED_FILE_FOREGROUND,
-        IGNORED_FILE_OPACITY, OPTIONS, Palette, StatusTone, change_file_rgb, status_rgb,
+        IGNORED_FILE_OPACITY, OPTIONS, Palette, StatusTone, change_file_rgb, file_tree_row_colors,
+        status_rgb,
     };
     use crate::git::diff::FileStatus;
+    use gpui_kit::{Hsla, Rgba, rgb};
     use std::collections::BTreeSet;
 
     const CHANGE_FILE_STATUSES: [Option<FileStatus>; 8] = [
@@ -454,6 +470,52 @@ mod tests {
                             (background.max(blended) + 0.05) / (background.min(blended) + 0.05);
                         assert!(ratio >= 4.5, "{name}, mode {mode}, {ratio:.2}:1");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn file_tree_pointer_states_preserve_label_and_indicator_contrast() {
+        let lightness = |color: Hsla| {
+            let color = Rgba::from(color);
+            luminance([color.r, color.g, color.b].map(f64::from))
+        };
+        for (name, palette) in OPTIONS {
+            let palette = Palette::for_theme(palette);
+            for mode in 0..2 {
+                let hsla = |color| Hsla::from(rgb(color));
+                let sidebar = palette.sidebar[mode];
+                let tint = hsla(palette.foreground[mode]);
+                let ring = hsla(palette.focus[mode]);
+                let marker = hsla(palette.primary[mode]);
+                let ignored = hsla(IGNORED_FILE_FOREGROUND[mode]);
+                let check_states = |surface, foreground: Hsla, ignored| {
+                    for current in [false, true] {
+                        let [idle, hover, pressed] =
+                            file_tree_row_colors(hsla(surface), tint, current, ignored);
+                        assert_ne!(idle, hover, "{name}, mode {mode}");
+                        assert_ne!(hover, pressed, "{name}, mode {mode}");
+                        for fill in [idle, hover, pressed] {
+                            let background = lightness(fill);
+                            for (color, minimum) in [(foreground, 4.5), (ring, 3.0), (marker, 3.0)]
+                            {
+                                let ink = lightness(fill.blend(color));
+                                let ratio =
+                                    (background.max(ink) + 0.05) / (background.min(ink) + 0.05);
+                                assert!(
+                                    ratio >= minimum,
+                                    "{name}, mode {mode}, {surface:#06x}: {ratio:.2}:1 < {minimum}"
+                                );
+                            }
+                        }
+                    }
+                };
+                check_states(sidebar, tint.opacity(HIDDEN_FILE_OPACITY), false);
+                check_states(sidebar, ignored.opacity(HIDDEN_IGNORED_FILE_OPACITY), true);
+                for status in CHANGE_FILE_STATUSES {
+                    let (bg, fg) = change_file_rgb(status, mode == 1, &palette);
+                    check_states(bg, hsla(fg), false);
                 }
             }
         }

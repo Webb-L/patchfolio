@@ -12,7 +12,7 @@ use super::{
 use crate::git::{
     GitError,
     changes::{Change, Changes, Review, Scope, Side, commit_template},
-    diff::{DiffLine, FileDiff},
+    diff::{DiffLine, FileDiff, FileStatus},
     repository::{RefreshQueue, Worktree, WriteError},
 };
 use gpui_kit::{
@@ -54,11 +54,26 @@ struct PreviewRows {
     unified: Vec<PreviewRow>,
     paired: Vec<PreviewRow>,
     max_columns: usize,
+    images: [Option<ImageVersion>; 2],
+}
+
+struct ImageVersion {
+    image: Arc<RenderImage>,
+    size: (u32, u32),
 }
 
 impl PreviewRows {
-    fn build(review: &Review, cancel: &AtomicBool) -> Result<Self, GitError> {
-        let mut rows = Self::default();
+    fn build(review: &Review, queue: &RefreshQueue, cancel: &AtomicBool) -> Result<Self, GitError> {
+        let images = review.image_previews(queue, cancel).map(|image| {
+            image.map(|image| ImageVersion {
+                size: image.dimensions(),
+                image: preview::raster_render_image(image, 2048),
+            })
+        });
+        let mut rows = Self {
+            images,
+            ..Self::default()
+        };
         if let FileDiff::Text(hunks) = review.diff() {
             for (h, hunk) in hunks.iter().enumerate() {
                 if cancel.load(Ordering::Relaxed) {
@@ -104,6 +119,7 @@ pub(super) struct ChangesView {
     writing: bool,
     tree_writing: bool,
     paired: bool,
+    source_only: bool,
     expanded: bool,
     scroll: ListState,
     x_offset: Rc<Cell<Pixels>>,
@@ -148,6 +164,7 @@ impl ChangesView {
             writing: false,
             tree_writing: false,
             paired: false,
+            source_only: false,
             expanded: false,
             scroll: preview::rows(),
             x_offset: Rc::default(),
@@ -163,7 +180,7 @@ impl ChangesView {
         cancel_read(&mut self.read);
         self.pick = None;
         self.review = None;
-        self.rows = Default::default();
+        self.set_preview_rows(PreviewRows::default(), cx);
         self.scope = None;
         self.selection = None;
         self.confirmation = None;
@@ -181,7 +198,7 @@ impl ChangesView {
         } else {
             cancel_read(&mut self.read);
             self.review = None;
-            self.rows = Default::default();
+            self.set_preview_rows(PreviewRows::default(), cx);
         }
         cx.notify();
     }
@@ -236,11 +253,12 @@ impl ChangesView {
         let flag = Arc::new(AtomicBool::new(false));
         self.read = Some(flag.clone());
         let tree = self.tree.clone();
+        let queue = self.queue.clone();
         let worker_flag = flag.clone();
         let task = cx.background_executor().spawn(async move {
             let review = file.review(&tree, side, &worker_flag)?;
             let rows = match &review {
-                Some(review) => PreviewRows::build(review, &worker_flag)?,
+                Some(review) => PreviewRows::build(review, &queue, &worker_flag)?,
                 None => PreviewRows::default(),
             };
             Ok::<_, GitError>((review, rows))
@@ -267,12 +285,12 @@ impl ChangesView {
                             this.notice = Some(("changes_stale", String::new()));
                         }
                         this.review = view.map(Arc::new);
-                        this.rows = rows;
+                        this.set_preview_rows(rows, cx);
                     }
                     Err(e) => {
                         this.notice = Some(("changes_read_error", e.to_string()));
                         this.review = None;
-                        this.rows = Default::default();
+                        this.set_preview_rows(PreviewRows::default(), cx);
                         this.scope = None;
                         this.selection = None;
                     }
@@ -282,6 +300,16 @@ impl ChangesView {
         })
         .detach();
         cx.notify();
+    }
+
+    fn set_preview_rows(&mut self, rows: PreviewRows, cx: &mut App) {
+        for version in std::mem::replace(&mut self.rows, rows)
+            .images
+            .into_iter()
+            .flatten()
+        {
+            cx.defer(move |cx| cx.drop_image(version.image, None));
+        }
     }
 
     pub(super) fn is_writing(&self) -> bool {
@@ -307,8 +335,9 @@ impl ChangesView {
             return;
         }
         self.pick = Some((side, file));
+        self.source_only = false;
         self.review = None;
-        self.rows = Default::default();
+        self.set_preview_rows(PreviewRows::default(), cx);
         self.scroll = preview::rows();
         self.x_offset.set(px(0.));
         self.selection = None;
@@ -358,7 +387,7 @@ impl ChangesView {
                             // A complete file can disappear from the selected side.
                             this.pick = None;
                             this.review = None;
-                            this.rows = Default::default();
+                            this.set_preview_rows(PreviewRows::default(), cx);
                             this.selection = None;
                             this.expanded = false;
                         }
@@ -774,6 +803,82 @@ impl ChangesView {
     }
 
     fn preview(&self, paired: bool, compact: bool, cx: &Context<Self>) -> AnyElement {
+        if !self.source_only && self.rows.images.iter().any(Option::is_some) {
+            let status = self.review.as_ref().map(|review| review.file().status);
+            return div()
+                .id("change-image-preview")
+                .flex()
+                .gap_2()
+                .min_h_0()
+                .min_w_0()
+                .when_else(
+                    self.expanded,
+                    |panel| panel.flex_1(),
+                    |panel| panel.h(px(if compact { 160. } else { 300. })),
+                )
+                .children(
+                    [
+                        ("changes_image_before", status == Some(FileStatus::Added)),
+                        ("changes_image_after", status == Some(FileStatus::Deleted)),
+                    ]
+                    .into_iter()
+                    .zip(&self.rows.images)
+                    .map(|((key, absent), image)| {
+                        let title = message(key);
+                        let mut pane = div()
+                            .id(key)
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .gap_1()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().muted)
+                            .p_2();
+                        match image {
+                            Some(version) => {
+                                let (width, height) = version.size;
+                                let label = format!("{title} · {width} × {height} px");
+                                pane = pane
+                                    .child(Label::new(label.clone()).truncate().flex_none())
+                                    .child(
+                                        div()
+                                            .id("image")
+                                            .role(Role::Image)
+                                            .aria_label(label)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .child(
+                                                img(version.image.clone())
+                                                    .size_full()
+                                                    .max_w(px(width as f32))
+                                                    .max_h(px(height as f32))
+                                                    .object_fit(ObjectFit::Contain),
+                                            ),
+                                    );
+                            }
+                            None => {
+                                pane = pane.child(Label::new(title)).child(
+                                    Label::new(message(if absent {
+                                        "changes_image_absent"
+                                    } else {
+                                        "changes_image_unavailable"
+                                    }))
+                                    .text_color(cx.theme().muted_foreground),
+                                );
+                            }
+                        }
+                        pane
+                    }),
+                )
+                .into_any_element();
+        }
         let count = self.rows.get(paired).len();
         if self.scroll.item_count() != count {
             self.scroll
@@ -1251,6 +1356,7 @@ impl Render for ChangesView {
                 .review
                 .as_ref()
                 .is_some_and(|review| matches!(review.diff(), FileDiff::Text(h) if !h.is_empty()));
+            let has_images = self.rows.images.iter().any(Option::is_some);
             let scope = self.scope.as_ref().unwrap_or(&Scope::File);
             let key = match (side, scope) {
                 (Side::Unstaged, Scope::Lines(_)) => "changes_stage_line",
@@ -1332,21 +1438,41 @@ impl Render for ChangesView {
                                 ),
                         )
                     })
-                    .child(
-                        Button::new("change-paired")
-                            .small()
-                            .label(message(if self.paired {
-                                "diff_unified"
-                            } else {
-                                "diff_pair"
-                            }))
-                            .disabled(!has_text)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.paired = !this.paired;
-                                this.scroll.reset(0);
-                                cx.notify();
-                            })),
-                    )
+                    .when(has_images && has_text, |bar| {
+                        bar.child(
+                            Button::new("change-toggle-image")
+                                .small()
+                                .label(message(if self.source_only {
+                                    "preview_view_image"
+                                } else {
+                                    "preview_view_source"
+                                }))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.source_only = !this.source_only;
+                                    if !this.source_only {
+                                        this.scope = Some(Scope::File);
+                                        this.selection = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(has_text && (!has_images || self.source_only), |bar| {
+                        bar.child(
+                            Button::new("change-paired")
+                                .small()
+                                .label(message(if self.paired {
+                                    "diff_unified"
+                                } else {
+                                    "diff_pair"
+                                }))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.paired = !this.paired;
+                                    this.scroll.reset(0);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("change-expand")
                             .small()

@@ -5053,6 +5053,8 @@ dependencies = [
  "lsp-types",
  "notify",
  "regex",
+ "resvg",
+ "roxmltree 0.21.2",
  "rust-i18n",
  "rustix",
  "serde",

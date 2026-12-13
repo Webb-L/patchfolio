@@ -791,6 +791,18 @@ changes_unstaged:
 changes_staged:
   en: "Staged"
   zh-CN: "已暂存"
+changes_image_before:
+  en: "Before"
+  zh-CN: "变更前"
+changes_image_after:
+  en: "After"
+  zh-CN: "变更后"
+changes_image_absent:
+  en: "No file in this version"
+  zh-CN: "此版本没有文件"
+changes_image_unavailable:
+  en: "Preview unavailable for this version"
+  zh-CN: "无法预览此版本"
 changes_partially_staged:
   en: "Partially staged"
   zh-CN: "部分暂存"
@@ -1704,6 +1716,9 @@ files_blame_uncommitted:
 files_busy:
   en: "File operation in progress"
   zh-CN: "正在处理文件"
+files_expanding_tree:
+  en: "Expanding folders…"
+  zh-CN: "正在展开目录…"
 files_clipboard_failed:
   en: "This path cannot be copied as text."
   zh-CN: "此路径无法作为文本复制。"
@@ -1740,6 +1755,15 @@ files_failed:
 files_find_content:
   en: "Search File Contents"
   zh-CN: "搜索文件内容"
+files_changed_only:
+  en: "Changed Only"
+  zh-CN: "仅显示有变更"
+files_git_changed_directory:
+  en: "Contains Git changes"
+  zh-CN: "包含 Git 变更"
+files_no_git_changes:
+  en: "No Git changes to show"
+  zh-CN: "没有可显示的 Git 变更"
 files_folder:
   en: "Folder"
   zh-CN: "文件夹"
@@ -1776,6 +1800,12 @@ files_image_large:
 files_image_preview:
   en: "Image preview"
   zh-CN: "图片预览"
+preview_view_source:
+  en: "View Source"
+  zh-CN: "查看源码"
+preview_view_image:
+  en: "View Image"
+  zh-CN: "查看图片"
 files_zoom_in:
   en: "Zoom In"
   zh-CN: "放大"

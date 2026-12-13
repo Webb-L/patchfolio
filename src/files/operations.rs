@@ -2,10 +2,10 @@ use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::ignore::FolderRules;
+use super::ignore::ListingRules;
 use super::path::{
     DirectoryEntry, EntryKind, FileIdentity, FileScope, open_file, stale, unsafe_path,
 };
@@ -16,6 +16,35 @@ pub(crate) struct ListedEntry {
     pub entry: DirectoryEntry,
     pub hidden: bool,
     pub ignored: bool,
+}
+
+fn decorate_entries(
+    _dir: &Dir,
+    entries: Vec<DirectoryEntry>,
+    rules: Option<&ListingRules>,
+    cancel: Option<&AtomicBool>,
+) -> Vec<ListedEntry> {
+    let mut listed = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
+            return Vec::new();
+        }
+        let ignored = rules
+            .is_some_and(|rules| rules.ignored(&entry.path, entry.kind == EntryKind::Directory));
+        let hidden = entry.hidden;
+        #[cfg(target_os = "macos")]
+        let hidden = hidden
+            || entry
+                .path
+                .file_name()
+                .is_some_and(|name| super::platform::has_hidden_flag(_dir, name));
+        listed.push(ListedEntry {
+            hidden,
+            ignored,
+            entry,
+        });
+    }
+    listed
 }
 
 impl FileScope {
@@ -38,29 +67,50 @@ impl FileScope {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        let rules = FolderRules::for_listing(self, path, &dir, cancel);
-        let mut listed = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
-                return Ok(Vec::new());
+        let rules = ListingRules::for_listing(self, path, &dir, cancel);
+        Ok(decorate_entries(&dir, entries, rules.as_ref(), cancel))
+    }
+
+    pub(crate) fn list_tree(
+        &self,
+        cancel: &AtomicBool,
+        mut descend: impl FnMut(&Path) -> bool,
+        mut listed: impl FnMut(PathBuf, Vec<ListedEntry>),
+    ) -> io::Result<()> {
+        let mut pending = vec![(PathBuf::new(), Some(ListingRules::default()))];
+        let mut unreadable = None;
+        while let Some((path, parent_rules)) = pending.pop() {
+            if cancel.load(Ordering::Acquire) {
+                return Ok(());
             }
-            let ignored = rules.as_ref().is_some_and(|(rules, parent_ignored)| {
-                *parent_ignored || rules.ignored(&entry.path, entry.kind == EntryKind::Directory)
+            let result = self.directory(&path).and_then(|dir| {
+                let entries = self.entries_in(&dir, &path, Some(cancel))?;
+                Ok((dir, entries))
             });
-            let hidden = entry.hidden;
-            #[cfg(target_os = "macos")]
-            let hidden = hidden
-                || entry
-                    .path
-                    .file_name()
-                    .is_some_and(|name| super::platform::has_hidden_flag(&dir, name));
-            listed.push(ListedEntry {
-                hidden,
-                ignored,
-                entry,
-            });
+            let (dir, entries) = match result {
+                Ok(result) => result,
+                Err(error) if path.as_os_str().is_empty() => return Err(error),
+                Err(error) => {
+                    unreadable.get_or_insert(error);
+                    continue;
+                }
+            };
+            if entries.is_empty() {
+                listed(path, Vec::new());
+                continue;
+            }
+            let rules = parent_rules.and_then(|parent| parent.descend(self, &path, &dir));
+            for entry in entries.iter().rev() {
+                if entry.kind == EntryKind::Directory && descend(&entry.path) {
+                    pending.push((entry.path.clone(), rules.clone()));
+                }
+            }
+            listed(
+                path,
+                decorate_entries(&dir, entries, rules.as_ref(), Some(cancel)),
+            );
         }
-        Ok(listed)
+        unreadable.map_or(Ok(()), Err)
     }
 
     pub(super) fn entries_in(

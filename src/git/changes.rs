@@ -8,12 +8,16 @@ use super::{
     operations::operation_in_progress,
     repository::{RefreshQueue, Worktree, WriteError, WriteScope, git_string},
 };
+use crate::files::{
+    FileScope, MAX_IMAGE_BYTES, MAX_SVG_BYTES, decode_change_image, image_format, svg_path,
+};
 use std::{
     borrow::Cow,
     collections::BTreeSet,
     ffi::{OsStr, OsString},
-    io::{self, Write},
-    path::PathBuf,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -74,9 +78,24 @@ impl Change {
         side: Side,
         cancel: &AtomicBool,
     ) -> Result<Option<Review>, GitError> {
-        let Some(basis) = snapshot(tree, side, self, cancel)? else {
+        // A preview only needs the object IDs in a binary diff. Keep the full diff for
+        // path pairs, where Git can return more than one patch section.
+        let mut patch_mode = if self.regular && self.file.old_path.is_none() {
+            PatchMode::Preview
+        } else {
+            PatchMode::Full
+        };
+        let Some(mut basis) = snapshot(tree, side, self, cancel, patch_mode)? else {
             return Ok(None);
         };
+        if patch_mode == PatchMode::Preview && basis.binary && binary_header(&basis.patch).is_none()
+        {
+            patch_mode = PatchMode::Full;
+            let Some(full) = snapshot(tree, side, self, cancel, patch_mode)? else {
+                return Ok(None);
+            };
+            basis = full;
+        }
         let diff = if self.file.status == FileStatus::Unmerged {
             FileDiff::Conflict
         } else if basis.binary {
@@ -90,6 +109,7 @@ impl Change {
             file: self.clone(),
             basis,
             diff,
+            patch_mode,
         }))
     }
 }
@@ -310,12 +330,15 @@ impl ChangeList {
                 self.apply_batch(side, &files[applied..applied + batch], cancel, queue)
             } else {
                 (|| {
-                    let basis =
-                        snapshot(&self.tree, side, first, cancel)?.ok_or(WriteError::Stale)?;
+                    let basis = snapshot(&self.tree, side, first, cancel, PatchMode::Full)?
+                        .ok_or(WriteError::Stale)?;
                     self.tree.selection(Some(Cow::Borrowed(&basis))).write(
                         WriteScope::Worktree,
                         queue,
-                        |tree| Ok(snapshot(tree, side, first, cancel)?.map(Cow::Owned)),
+                        |tree| {
+                            Ok(snapshot(tree, side, first, cancel, PatchMode::Full)?
+                                .map(Cow::Owned))
+                        },
                         |tree| apply_patch(tree, side == Side::Staged, true, &basis.patch),
                     )
                 })()
@@ -529,8 +552,79 @@ struct Basis {
     binary: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PatchMode {
+    Preview,
+    Full,
+}
+
+fn binary_header(patch: &[u8]) -> Option<&[u8]> {
+    let mut lines = patch.strip_suffix(b"\n")?.rsplitn(2, |&byte| byte == b'\n');
+    let notice = lines.next()?;
+    let header = lines.next()?;
+    let mut lines = header.split(|&byte| byte == b'\n');
+    (notice.starts_with(b"Binary files ")
+        && notice.ends_with(b" differ")
+        && lines.next()?.starts_with(b"diff --git ")
+        && lines.next_back()?.starts_with(b"index ")
+        && !lines.any(|line| line.starts_with(b"diff --git ")))
+    .then_some(header)
+}
+
+impl Basis {
+    fn index_entry(&self, path: &Path) -> Option<(&[u8], &[u8])> {
+        let path = path.as_os_str().as_encoded_bytes();
+        self.index.split(|&b| b == 0).find_map(|record| {
+            let tab = record.iter().position(|&b| b == b'\t')?;
+            if &record[tab + 1..] != path {
+                return None;
+            }
+            let mut fields = record[..tab].split(|&b| b == b' ');
+            Some((fields.next()?, fields.next()?))
+        })
+    }
+}
+
+fn blob_image(
+    tree: &Worktree,
+    object: &OsStr,
+    svg: bool,
+    cancel: &AtomicBool,
+) -> Option<image::RgbaImage> {
+    let mut bytes = Vec::new();
+    super::stream_with_mode(
+        &tree.root_path,
+        &["cat-file".as_ref(), "blob".as_ref(), object],
+        Stdio::null(),
+        Mode::OfflineBackgroundRead(cancel),
+        |reader| {
+            reader.take(32).read_to_end(&mut bytes)?;
+            let limit = if image_format(&bytes).is_some() {
+                MAX_IMAGE_BYTES
+            } else if svg {
+                MAX_SVG_BYTES
+            } else {
+                return Err(invalid("unsupported image format"));
+            };
+            reader
+                .take(limit + 1 - bytes.len() as u64)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > limit {
+                return Err(io::Error::from(io::ErrorKind::FileTooLarge).into());
+            }
+            Ok(())
+        },
+    )
+    .ok()?;
+    decode_change_image(bytes, svg).ok().flatten()
+}
+
 pub(super) fn diff_args<'a>() -> Vec<&'a OsStr> {
-    [
+    patch_args(PatchMode::Full)
+}
+
+fn patch_args<'a>(mode: PatchMode) -> Vec<&'a OsStr> {
+    let mut args: Vec<_> = [
         "-c",
         "diff.suppressBlankEmpty=false",
         "diff",
@@ -542,7 +636,6 @@ pub(super) fn diff_args<'a>() -> Vec<&'a OsStr> {
         "--ignore-submodules=none",
         "--submodule=short",
         "--find-renames",
-        "--binary",
         "--full-index",
         "--unified=3",
         "--numstat",
@@ -554,7 +647,11 @@ pub(super) fn diff_args<'a>() -> Vec<&'a OsStr> {
         "--output-indicator-context= ",
     ]
     .map(OsStr::new)
-    .into()
+    .into();
+    if mode == PatchMode::Full {
+        args.push(OsStr::new("--binary"));
+    }
+    args
 }
 
 fn batch_snapshot(
@@ -580,7 +677,7 @@ fn batch_snapshot(
             None => {
                 let mut patch = Vec::new();
                 for file in files {
-                    let (part, _) = untracked_patch(tree, file, cancel)?;
+                    let (part, _) = untracked_patch(tree, file, cancel, PatchMode::Full)?;
                     patch.extend_from_slice(&part);
                 }
                 patch
@@ -627,6 +724,7 @@ fn snapshot(
     side: Side,
     file: &Change,
     cancel: &AtomicBool,
+    mode: PatchMode,
 ) -> Result<Option<Basis>, GitError> {
     let current = status(tree, file.paths(), cancel)?;
     if !current.files(side).contains(file) {
@@ -637,12 +735,12 @@ fn snapshot(
         (Vec::new(), false)
     } else if file.untracked {
         if plain_untracked(tree, file)? {
-            untracked_patch(tree, file, cancel)?
+            untracked_patch(tree, file, cancel, mode)?
         } else {
             (Vec::new(), false)
         }
     } else {
-        let mut args = diff_args();
+        let mut args = patch_args(mode);
         if side == Side::Staged {
             args.push("--cached".as_ref());
         }
@@ -724,8 +822,9 @@ fn untracked_patch(
     tree: &Worktree,
     file: &Change,
     cancel: &AtomicBool,
+    mode: PatchMode,
 ) -> Result<(Vec<u8>, bool), GitError> {
-    let mut args = diff_args();
+    let mut args = patch_args(mode);
     let mut path = file.file.path.as_os_str();
     if path == OsStr::new("-") {
         // A bare "-" reads stdin. Here "./" supplies the one prefix that apply strips.
@@ -808,6 +907,7 @@ pub struct Review {
     file: Change,
     basis: Basis,
     diff: FileDiff,
+    patch_mode: PatchMode,
 }
 
 impl Review {
@@ -820,6 +920,77 @@ impl Review {
     pub fn diff(&self) -> &FileDiff {
         &self.diff
     }
+
+    pub(crate) fn image_previews(
+        &self,
+        queue: &RefreshQueue,
+        cancel: &AtomicBool,
+    ) -> [Option<image::RgbaImage>; 2] {
+        let file = self.file();
+        let source = file.old_path.as_deref().unwrap_or(&file.path);
+        let svg = svg_path(source) || svg_path(&file.path);
+        if !self.file.regular
+            || !svg
+                && !matches!(&self.diff, FileDiff::Binary)
+                && !matches!(&self.diff, FileDiff::Text(hunks) if hunks.is_empty())
+        {
+            return [None, None];
+        }
+        let index_image = |path| {
+            let (_, oid) = self.basis.index_entry(path)?;
+            blob_image(&self.tree, &git_string(oid).ok()?, svg, cancel)
+        };
+        let before = || {
+            if self.side == Side::Staged {
+                self.basis.head.oid.as_ref().and_then(|oid| {
+                    let mut object = OsString::from(oid);
+                    object.push(":");
+                    object.push(source);
+                    blob_image(&self.tree, &object, svg, cancel)
+                })
+            } else {
+                index_image(source)
+            }
+        };
+        let after = || {
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            if self.side == Side::Staged {
+                index_image(&file.path)
+            } else {
+                let scope = FileScope::new(
+                    self.tree.root_path.clone(),
+                    vec![self.tree.clone()],
+                    queue.clone(),
+                )
+                .ok()?;
+                let bytes = scope.change_image_bytes(&file.path, svg).ok()??;
+                std::thread::scope(|scope| {
+                    // Recheck the working version after reading it, alongside image decoding.
+                    let current = scope.spawn(|| {
+                        snapshot(&self.tree, self.side, &self.file, cancel, self.patch_mode)
+                            .is_ok_and(|current| current.as_ref() == Some(&self.basis))
+                    });
+                    let image = decode_change_image(bytes, svg).ok().flatten();
+                    image.filter(|_| {
+                        current.join().expect("image validation worker panicked")
+                            && !cancel.load(Ordering::Acquire)
+                    })
+                })
+            }
+        };
+        match file.status {
+            FileStatus::Added => [None, after()],
+            FileStatus::Deleted => [before(), None],
+            _ => std::thread::scope(|scope| {
+                let before = scope.spawn(before);
+                let after = after();
+                [before.join().expect("image preview worker panicked"), after]
+            }),
+        }
+    }
+
     pub fn can_apply(&self) -> bool {
         !self.basis.patch.is_empty()
     }
@@ -831,13 +1002,12 @@ impl Review {
         if !self.can_discard() {
             return Err(WriteError::Stale);
         }
-        let cancel = AtomicBool::new(false);
-        self.tree.selection(Some(Cow::Borrowed(&self.basis))).write(
-            WriteScope::Worktree,
-            queue,
-            |tree| Ok(snapshot(tree, self.side, &self.file, &cancel)?.map(Cow::Owned)),
-            |tree| apply_patch(tree, true, false, &self.basis.patch),
-        )
+        self.tree
+            .selection(())
+            .write_locked(WriteScope::Worktree, queue, |tree| {
+                let patch = self.checked_patch(tree)?;
+                Ok(apply_patch(tree, true, false, &patch)?)
+            })
     }
     pub fn partial(&self) -> bool {
         self.file.regular
@@ -852,22 +1022,50 @@ impl Review {
 
     pub fn apply(&self, scope: Scope, queue: &RefreshQueue) -> Result<(), WriteError> {
         let cancel = AtomicBool::new(false);
-        self.tree.selection(Some(Cow::Borrowed(&self.basis))).write(
-            WriteScope::Worktree,
-            queue,
-            |tree| Ok(snapshot(tree, self.side, &self.file, &cancel)?.map(Cow::Owned)),
-            |tree| {
+        self.tree
+            .selection(())
+            .write_locked(WriteScope::Worktree, queue, |tree| {
+                let patch = self.checked_patch(tree)?;
                 if !self.can_apply() {
-                    return Err(invalid("change is unavailable for staging"));
+                    return Err(invalid("change is unavailable for staging").into());
                 }
                 if scope == Scope::File {
-                    apply_patch(tree, self.side == Side::Staged, true, &self.basis.patch)
+                    Ok(apply_patch(tree, self.side == Side::Staged, true, &patch)?)
                 } else {
                     let patch = self.partial_patch(tree, scope, &cancel)?;
-                    apply_patch(tree, false, true, &patch)
+                    Ok(apply_patch(tree, false, true, &patch)?)
                 }
-            },
-        )
+            })
+    }
+
+    fn checked_patch(&self, tree: &Worktree) -> Result<Cow<'_, [u8]>, WriteError> {
+        let cancel = AtomicBool::new(false);
+        let current = snapshot(tree, self.side, &self.file, &cancel, PatchMode::Full)?
+            .ok_or(WriteError::Stale)?;
+        if self.patch_mode != PatchMode::Preview || !self.basis.binary {
+            return (current == self.basis)
+                .then_some(Cow::Borrowed(&self.basis.patch[..]))
+                .ok_or(WriteError::Stale);
+        }
+
+        // The full-index header identifies the same two blobs, paths and modes as
+        // the preview. Require one patch section before handing it to Git apply.
+        let header = binary_header(&self.basis.patch).ok_or(WriteError::Stale)?;
+        let payload = current
+            .patch
+            .strip_prefix(header)
+            .and_then(|tail| tail.strip_prefix(b"\nGIT binary patch\n"))
+            .ok_or(WriteError::Stale)?;
+        if current.head != self.basis.head
+            || current.index != self.basis.index
+            || !current.binary
+            || payload
+                .split(|&byte| byte == b'\n')
+                .any(|line| line.starts_with(b"diff --git "))
+        {
+            return Err(WriteError::Stale);
+        }
+        Ok(Cow::Owned(current.patch))
     }
 
     fn partial_patch(
@@ -891,27 +1089,17 @@ impl Review {
         } else {
             file.old_path.as_ref().unwrap_or(&file.path)
         };
-        let path = path.as_os_str().as_encoded_bytes();
-        let entry = self
-            .basis
-            .index
-            .split(|&b| b == 0)
-            .filter_map(|record| {
-                let tab = record.iter().position(|&b| b == b'\t')?;
-                (&record[tab + 1..] == path).then_some(&record[..tab])
-            })
-            .next()
-            .unwrap_or_default();
-        let mut fields = entry.split(|&b| b == b' ');
-        let mode = fields.next().unwrap_or_default();
-        let oid = fields.next();
-        let old = match oid {
-            Some(id) => read(
-                tree,
-                &["cat-file".as_ref(), "blob".as_ref(), &git_string(id)?],
-                cancel,
-            )?,
-            None => Vec::new(),
+        let index_entry = self.basis.index_entry(path);
+        let (mode, old) = match index_entry {
+            Some((mode, id)) => (
+                mode,
+                read(
+                    tree,
+                    &["cat-file".as_ref(), "blob".as_ref(), &git_string(id)?],
+                    cancel,
+                )?,
+            ),
+            None => (b"".as_slice(), Vec::new()),
         };
         let new = selected_content(&old, hunks, scope, reverse)?;
         let removing = new.is_empty()
@@ -935,7 +1123,7 @@ impl Review {
         let quoted = |prefix: &str| {
             use std::fmt::Write;
             let mut name = format!("\"{prefix}/");
-            for &b in path {
+            for &b in path.as_os_str().as_encoded_bytes() {
                 write!(name, "\\{b:03o}").expect("write string");
             }
             name.push('"');
@@ -945,7 +1133,7 @@ impl Review {
         let b = quoted("b");
         writeln!(patch, "diff --git {a} {b}")?;
         let mode = std::str::from_utf8(mode).map_err(|_| error())?;
-        if oid.is_none() {
+        if index_entry.is_none() {
             writeln!(patch, "new file mode {mode}")?;
         }
         if removing {
@@ -954,7 +1142,11 @@ impl Review {
         writeln!(
             patch,
             "--- {}\n+++ {}",
-            if oid.is_none() { "/dev/null" } else { &a },
+            if index_entry.is_none() {
+                "/dev/null"
+            } else {
+                &a
+            },
             if removing { "/dev/null" } else { &b }
         )?;
         let old_count = old.split_inclusive(|&b| b == b'\n').count();
@@ -1078,6 +1270,136 @@ mod tests {
     use super::*;
     use crate::git::support::GitFixture;
     use std::fs;
+
+    #[test]
+    fn image_preview_compares_head_index_and_worktree_versions() {
+        let fixture = GitFixture::new();
+        let repo = &fixture.repo;
+        let write = |name, value| {
+            ::image::RgbaImage::from_pixel(4, 2, ::image::Rgba([value, 0, 0, 255]))
+                .save_with_format(repo.join(name), ::image::ImageFormat::Png)
+                .unwrap();
+        };
+        write("image [literal]", 10);
+        write("deleted.png", 40);
+        fixture.git(repo, ["add", "."]);
+        fixture.git(repo, ["commit", "-m", "Base images"]);
+        write("image [literal]", 20);
+        fixture.git(repo, ["add", "--", "image [literal]"]);
+        write("image [literal]", 30);
+        fs::remove_file(repo.join("deleted.png")).unwrap();
+        write("untracked.png", 50);
+
+        let tree = Worktree::discover(repo).unwrap();
+        let cancel = AtomicBool::default();
+        let (queue, _) = RefreshQueue::channel();
+        let changes = ChangeList::read(&tree, &cancel).unwrap();
+        let review = |side, name: &str| {
+            let pos = changes
+                .files(side)
+                .iter()
+                .position(|change| change.file.path == Path::new(name))
+                .unwrap();
+            changes.review(side, pos, &cancel).unwrap()
+        };
+        let pixels = |review: &Review| {
+            review
+                .image_previews(&queue, &cancel)
+                .map(|side| side.map(|image| image.get_pixel(0, 0).0[0]))
+        };
+        assert_eq!(
+            pixels(&review(Side::Staged, "image [literal]")),
+            [Some(10), Some(20)]
+        );
+        let unstaged = review(Side::Unstaged, "image [literal]");
+        assert_eq!(pixels(&unstaged), [Some(20), Some(30)]);
+        assert_eq!(
+            pixels(&review(Side::Unstaged, "deleted.png")),
+            [Some(40), None]
+        );
+        assert_eq!(
+            pixels(&review(Side::Unstaged, "untracked.png")),
+            [None, Some(50)]
+        );
+        write("image [literal]", 60);
+        assert_eq!(pixels(&unstaged), [Some(20), None]);
+    }
+
+    #[test]
+    fn lightweight_binary_review_rechecks_the_blob_before_whole_file_actions() {
+        let fixture = GitFixture::new();
+        let repo = &fixture.repo;
+        let path = repo.join("sample.png");
+        let write = |red| {
+            ::image::RgbaImage::from_pixel(4, 2, ::image::Rgba([red, 0, 0, 255]))
+                .save(&path)
+                .unwrap();
+            fs::read(&path).unwrap()
+        };
+        let original = write(10);
+        fixture.git(repo, ["add", "sample.png"]);
+        fixture.git(repo, ["commit", "-m", "Track image"]);
+        write(20);
+        let tree = Worktree::discover(repo).unwrap();
+        let cancel = AtomicBool::default();
+        let (queue, _) = RefreshQueue::channel();
+        let review = |side| {
+            ChangeList::read(&tree, &cancel)
+                .unwrap()
+                .review(side, 0, &cancel)
+                .unwrap()
+        };
+        let viewed = review(Side::Unstaged);
+        assert_eq!(viewed.patch_mode, PatchMode::Preview);
+        assert!(binary_header(&viewed.basis.patch).is_some());
+        let modified = write(30);
+        assert!(matches!(
+            viewed.apply(Scope::File, &queue),
+            Err(WriteError::Stale)
+        ));
+        assert!(matches!(viewed.discard(&queue), Err(WriteError::Stale)));
+        assert_eq!(fixture.git(repo, ["show", ":sample.png"]), original);
+        review(Side::Unstaged).apply(Scope::File, &queue).unwrap();
+        assert_eq!(fixture.git(repo, ["show", ":sample.png"]), modified);
+        review(Side::Staged).apply(Scope::File, &queue).unwrap();
+        assert_eq!(fixture.git(repo, ["show", ":sample.png"]), original);
+        assert_eq!(fs::read(&path).unwrap(), modified);
+        review(Side::Unstaged).discard(&queue).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn large_svg_image_preview_keeps_the_text_diff_for_line_actions() {
+        let fixture = GitFixture::new();
+        let repo = &fixture.repo;
+        let padding = " ".repeat(2 * 1024 * 1024);
+        let write = |width| {
+            fs::write(
+                repo.join("diagram.SVG"),
+                format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="8"><!--{padding}--><rect width="8" height="8"/></svg>"#),
+            ).unwrap();
+        };
+        write(12);
+        fixture.git(repo, ["add", "."]);
+        fixture.git(repo, ["commit", "-m", "Track SVG"]);
+        write(16);
+        fixture.git(repo, ["add", "."]);
+        write(24);
+        let tree = Worktree::discover(repo).unwrap();
+        let cancel = AtomicBool::default();
+        let (queue, _) = RefreshQueue::channel();
+        let changes = ChangeList::read(&tree, &cancel).unwrap();
+        for (side, widths) in [(Side::Staged, [12, 16]), (Side::Unstaged, [16, 24])] {
+            let review = changes.review(side, 0, &cancel).unwrap();
+            assert!(review.partial());
+            assert_eq!(
+                review
+                    .image_previews(&queue, &cancel)
+                    .map(|image| image.unwrap().width()),
+                widths,
+            );
+        }
+    }
 
     #[test]
     fn discard_rechecks_review_and_batch_and_preserves_the_index() {
