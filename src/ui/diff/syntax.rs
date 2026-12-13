@@ -14,32 +14,9 @@ use syntect::{
 };
 
 use super::{DiffLine, Document, FileChange, LONG_LINE_BYTES, line_source};
+use crate::ui::theme::SyntaxToken as Token;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Token {
-    Comment,
-    Keyword,
-    String,
-    Constant,
-    Function,
-    Type,
-}
-
-impl Token {
-    fn color(self, dark: bool) -> u32 {
-        let colors = match self {
-            Self::Comment => [0x4a586a, 0xb4c1d1],
-            Self::Keyword => [0x633699, 0xd9baff],
-            Self::String => [0x17633e, 0xa3e6bd],
-            Self::Constant => [0x864515, 0xffc58f],
-            Self::Function => [0x225593, 0xa3ceff],
-            Self::Type => [0x175965, 0x96dbe0],
-        };
-        colors[usize::from(dark)]
-    }
-}
 
 static SCOPES: LazyLock<Vec<(Scope, Token)>> = LazyLock::new(|| {
     [
@@ -79,11 +56,24 @@ impl Span {
 
 pub(super) type FileHighlights = [Vec<Vec<Span>>; 2];
 
+pub(in crate::ui) fn language_token(path: &Path) -> Option<&str> {
+    // Syntect accepts both extensions and names such as Makefile and Dockerfile.
+    if path.file_name()?.eq_ignore_ascii_case("CMakeLists.txt") {
+        return Some("cmake");
+    }
+    let token = path.extension().or_else(|| path.file_name())?.to_str()?;
+    Some(match token.to_ascii_lowercase().as_str() {
+        "jsx" | "mjs" | "cjs" => "js",
+        "jsonc" => "json",
+        "mts" | "cts" => "ts",
+        _ => token,
+    })
+}
+
 fn syntax(path: &Path) -> Option<&'static SyntaxReference> {
-    let find = |part: &std::ffi::OsStr| SYNTAXES.find_syntax_by_extension(part.to_str()?);
     path.file_name()
-        .and_then(find)
-        .or_else(|| path.extension().and_then(find))
+        .and_then(|name| SYNTAXES.find_syntax_by_extension(name.to_str()?))
+        .or_else(|| SYNTAXES.find_syntax_by_extension(language_token(path)?))
         .filter(|syntax| syntax.name != "Plain Text")
 }
 
@@ -214,6 +204,32 @@ fn source_spans(
 mod tests {
     use super::*;
     use crate::git::diff::{FileStatus, Hunk};
+
+    #[test]
+    fn editor_language_tokens_select_the_same_grammar_as_file_previews() {
+        for (file, expected) in [
+            ("src/示例.RS", "Rust"),
+            ("tool.py", "Python"),
+            ("src/main.mjs", "JavaScript"),
+            ("app.tsx", "TypeScriptReact"),
+            ("config.jsonc", "JSON"),
+            ("build/CMakeLists.txt", "CMake"),
+            ("Makefile", "Makefile"),
+            ("Dockerfile", "Dockerfile"),
+        ] {
+            let path = Path::new(file);
+            let token = language_token(path).unwrap();
+            assert_eq!(
+                SYNTAXES.find_syntax_by_token(token).unwrap().name,
+                expected,
+                "{file}"
+            );
+            assert_eq!(syntax(path).unwrap().name, expected, "{file}");
+        }
+        for file in ["readme.txt", "source.unknown-extension"] {
+            assert!(syntax(Path::new(file)).is_none());
+        }
+    }
 
     #[test]
     fn committed_file_preview_uses_the_extension_and_preserves_plain_text() {

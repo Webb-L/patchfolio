@@ -12,7 +12,12 @@
 //! application's theme rather than a syntect theme.
 
 use std::{
-    cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::LazyLock, time::Duration,
+    cell::RefCell,
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+    sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use gpui::{HighlightStyle, SharedString, Task};
@@ -30,18 +35,15 @@ use syntect::{
 /// on the first highlight, and is shared by every highlighter after that.
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
-/// Documents up to this size are reparsed on the keystroke; larger ones keep
-/// their shifted highlights until a background parse catches up.
-const SYNC_PARSE_MAX_BYTES: usize = 64 * 1024;
 const PARSE_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Highlight names, ordered and non-overlapping.
 type Highlights = Vec<(Range<usize>, &'static str)>;
 
 pub(crate) fn input_highlighter_factory() -> InputHighlighterFactory {
-    Rc::new(|language| {
-        find_syntax(language)
-            .map(|syntax| Box::new(SyntectInputHighlighter::new(language, syntax)) as _)
+    Rc::new(|language| match language {
+        "" | "text" | "plain" | "plaintext" | "txt" => None,
+        _ => Some(Box::new(SyntectInputHighlighter::new(language))),
     })
 }
 
@@ -93,6 +95,10 @@ fn find_syntax(language: &str) -> Option<&'static SyntaxReference> {
 
 /// Runs syntect over `text` and keeps the spans that map to a highlight name.
 fn parse(syntax: &SyntaxReference, text: &str) -> Highlights {
+    parse_lines(syntax, LinesWithEndings::from(text))
+}
+
+fn parse_lines<'a>(syntax: &SyntaxReference, lines: impl Iterator<Item = &'a str>) -> Highlights {
     let syntaxes = &*SYNTAXES;
     let mut parser = ParseState::new(syntax);
     let mut scopes = ScopeStack::new();
@@ -122,7 +128,7 @@ fn parse(syntax: &SyntaxReference, text: &str) -> Highlights {
         }
     };
 
-    for line in LinesWithEndings::from(text) {
+    for line in lines {
         // A line syntect cannot parse keeps the scopes it started with; the
         // next line starts over from them rather than losing the document.
         if let Ok(operations) = parser.parse_line(line, syntaxes) {
@@ -322,17 +328,15 @@ fn shift(highlights: &mut Highlights, edit: &InputEdit) {
 
 struct SyntectInputHighlighter {
     language: SharedString,
-    syntax: &'static SyntaxReference,
     highlights: Rc<RefCell<Highlights>>,
     folds: Rc<RefCell<Vec<FoldRange>>>,
     parse_task: Option<Task<()>>,
 }
 
 impl SyntectInputHighlighter {
-    fn new(language: &str, syntax: &'static SyntaxReference) -> Self {
+    fn new(language: &str) -> Self {
         Self {
             language: language.to_owned().into(),
-            syntax,
             highlights: Rc::default(),
             folds: Rc::default(),
             parse_task: None,
@@ -357,40 +361,43 @@ impl InputHighlighter for SyntectInputHighlighter {
             shift(&mut self.highlights.borrow_mut(), &edit);
         }
 
-        if text.len() <= SYNC_PARSE_MAX_BYTES {
-            // Syntect has no incremental mode: a small document is reparsed
-            // whole, which is quicker than any bookkeeping to avoid it.
-            self.parse_task = None;
-            let text = text.to_string();
-            *self.highlights.borrow_mut() = parse(self.syntax, &text);
-            *self.folds.borrow_mut() = if folding {
-                brace_fold_ranges(&text)
-            } else {
-                Vec::new()
-            };
-            return;
-        }
-
-        let syntax = self.syntax;
+        // Even a short file can require costly first-use regex compilation.
+        // Paint the text immediately and debounce only incremental edits.
+        let debounce =
+            edit.is_some_and(|edit| edit.start_byte != 0 || edit.new_end_byte != text.len());
+        let language = self.language.clone();
         let highlights = self.highlights.clone();
         let folds = self.folds.clone();
         let text = text.clone();
-        // Replacing the task drops the previous one, which cancels a parse
-        // still waiting out its debounce.
         self.parse_task = Some(cx.spawn_in(window, async move |entity, cx| {
-            cx.background_executor().timer(PARSE_DEBOUNCE).await;
-            let (parsed, folded) = cx
+            if debounce {
+                cx.background_executor().timer(PARSE_DEBOUNCE).await;
+            }
+            // Dropping the foreground task on edit or language change also
+            // stops the background parser at the next line.
+            let lifetime = Arc::new(());
+            let active = Arc::downgrade(&lifetime);
+            let Some((parsed, folded)) = cx
                 .background_executor()
                 .spawn(async move {
+                    let syntax = find_syntax(&language)?;
                     let text = text.to_string();
+                    let lines = LinesWithEndings::from(text.as_str())
+                        .take_while(|_| active.strong_count() > 0);
+                    let parsed = parse_lines(syntax, lines);
+                    active.upgrade()?;
+
                     let folded = if folding {
                         brace_fold_ranges(&text)
                     } else {
                         Vec::new()
                     };
-                    (parse(syntax, &text), folded)
+                    Some((parsed, folded))
                 })
-                .await;
+                .await
+            else {
+                return;
+            };
             *highlights.borrow_mut() = parsed;
             *folds.borrow_mut() = folded.clone();
             let _ = entity.update(cx, |state, cx| {

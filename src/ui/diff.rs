@@ -545,7 +545,8 @@ impl RangeDiffPatch {
                             result
                                 .map(|patch| {
                                     cx.new(|cx| {
-                                        let mut editor = preview::editor(window, cx);
+                                        let mut editor =
+                                            preview::editor(window, cx).language("diff");
                                         editor.set_value(&patch, window, cx);
                                         editor
                                     })

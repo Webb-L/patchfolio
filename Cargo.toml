@@ -15,7 +15,7 @@ cap-fs-ext = "=4.0.3"
 cap-std = "=4.0.3"
 dirs = "7"
 dunce = "1"
-gpui-kit = "=0.12.0"
+gpui-kit = { version = "=0.12.0", features = ["syntect"] }
 gpui-pre-reqwest = { version = "=0.12.15", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }

@@ -5,7 +5,7 @@ use crate::{
         DirectoryEntry, EntryKind, FilePreview, FileScope, ListedEntry, SearchHit, TextDocument,
         svg_path,
     },
-    ui::{context_menu, preview::raster_render_image, theme},
+    ui::{context_menu, diff::syntax, preview::raster_render_image, theme},
 };
 use gpui_kit::{
     base::Toolbar,
@@ -57,7 +57,7 @@ struct Document {
 enum DocumentContent {
     Text(TextDocument),
     Image(Arc<RenderImage>, (u32, u32)),
-    Large(Option<String>, Option<(usize, usize)>),
+    Large(Option<Vec<syntax::PreviewLine>>, Option<(usize, usize)>),
     External(&'static str),
 }
 
@@ -83,14 +83,17 @@ impl DocumentContent {
         }
     }
 
-    fn read(scope: &FileScope, path: &Path) -> io::Result<Arc<Self>> {
+    fn read(scope: &FileScope, path: &Path, cancel: &AtomicBool) -> io::Result<Arc<Self>> {
         let content = match scope.preview(path)? {
             FilePreview::Text(document) => Self::Text(document),
             FilePreview::Image(rgba) => {
                 let size = rgba.dimensions();
                 Self::Image(raster_render_image(rgba, 2048), size)
             }
-            FilePreview::Large(excerpt) => Self::Large(excerpt, None),
+            FilePreview::Large(excerpt) => Self::Large(
+                excerpt.and_then(|text| syntax::preview(path, &text, cancel)),
+                None,
+            ),
             FilePreview::External => Self::External("files_external"),
             FilePreview::ImageTooLarge => Self::External("files_image_large"),
             FilePreview::InvalidImage => Self::External("files_image_invalid"),
@@ -774,12 +777,12 @@ impl FolderView {
                 }
                 if hit.is_read_only() {
                     return Ok(Arc::new(DocumentContent::Large(
-                        Some(hit.snippet),
+                        syntax::preview(&relative, &hit.snippet, &pending),
                         position,
                     )));
                 }
             }
-            DocumentContent::read(&scope, &relative)
+            DocumentContent::read(&scope, &relative, &pending)
         });
         cx.spawn_in(w, async move |view, cx| {
             let result = task.await;
@@ -853,7 +856,14 @@ impl FolderView {
         });
         let unwrapped = !editor_soft_wrap(&text);
         let changed = std::mem::replace(&mut self.files.editor_unwrapped, unwrapped) != unwrapped;
+        let path = self
+            .files
+            .document
+            .as_ref()
+            .filter(|doc| doc.original().is_some())
+            .map(|doc| doc.path.as_path());
         self.files.editor().update(cx, |editor, cx| {
+            crate::ui::preview::set_editor_language(editor, path, cx);
             if changed && unwrapped {
                 editor.set_soft_wrap(false, w, cx);
             }
@@ -1705,9 +1715,10 @@ impl FolderView {
         let generation = self.files.generation;
         let request = Arc::new(AtomicBool::new(false));
         self.files.read = Some(request.clone());
+        let pending = request.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { DocumentContent::read(&scope, &relative) });
+            .spawn(async move { DocumentContent::read(&scope, &relative, &pending) });
         cx.spawn_in(w, async move |view, cx| {
             let updated = task.await;
             let _ = view.update_in(cx, |this, w, cx| {
@@ -2033,20 +2044,23 @@ impl FolderView {
                             None if excerpt.is_some() => message("files_large_excerpt"),
                             None => message("files_large_preview"),
                         }))
-                        .when_some(excerpt.as_ref(), |pane, text| {
+                        .when_some(excerpt.as_ref(), |pane, lines| {
+                            let dark = cx.theme().is_dark();
                             pane.child(
                                 div()
                                     .id("files-text-excerpt")
                                     .min_h_0()
                                     .flex_1()
                                     .font_family(cx.theme().mono_font_family.clone())
-                                    .children(text.lines().map(|line| {
+                                    .children(lines.iter().map(|line| {
+                                        let text = if line.text.is_empty() {
+                                            " ".into()
+                                        } else {
+                                            line.text.clone()
+                                        };
                                         div().when(!wrap, |row| row.whitespace_nowrap()).child(
-                                            if line.is_empty() {
-                                                " ".to_owned()
-                                            } else {
-                                                line.to_owned()
-                                            },
+                                            StyledText::new(text)
+                                                .with_highlights(line.highlights(dark)),
                                         )
                                     }))
                                     .overflow_scrollbar(),

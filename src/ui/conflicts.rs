@@ -24,7 +24,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     num::NonZeroU32,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -537,6 +537,7 @@ impl OperationsView {
             text_sides[i] = text.is_some();
             set_review_text(
                 &self.versions[i],
+                path,
                 text.unwrap_or_default(),
                 keep_view,
                 w,
@@ -547,7 +548,7 @@ impl OperationsView {
         let draft = self.drafts.get(review.conflict().path());
         self.choice = draft.map_or(Choice::Edit, |draft| draft.choice);
         let result = draft.map_or(&initial, |draft| &draft.text);
-        set_review_text(&self.editor, result.as_str(), keep_view, w, cx);
+        set_review_text(&self.editor, path, result.as_str(), keep_view, w, cx);
         let editable = text.is_some();
         self.preview = Some(Preview {
             review: Arc::new(review),
@@ -1048,6 +1049,7 @@ impl OperationsView {
 
 fn set_review_text(
     editor: &Entity<EditorState>,
+    path: &Path,
     text: &str,
     keep_view: bool,
     w: &mut Window,
@@ -1058,6 +1060,7 @@ fn set_review_text(
     }
     editor.update(cx, |editor, cx| {
         let scroll = editor.scroll_offset();
+        super::preview::set_editor_language(editor, Some(path), cx);
         editor.set_value(text, w, cx);
         if keep_view {
             editor.set_scroll_offset(scroll, cx);

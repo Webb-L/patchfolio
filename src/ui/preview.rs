@@ -1,6 +1,6 @@
 use crate::storage::AppSettings;
 use gpui_kit::{base::ScrollbarHandle, component::input::EditorState, *};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, path::Path, rc::Rc, sync::Arc};
 
 pub(super) fn raster_render_image(mut rgba: ::image::RgbaImage, max_edge: u32) -> Arc<RenderImage> {
     if rgba.width() > max_edge || rgba.height() > max_edge {
@@ -46,6 +46,19 @@ pub(super) fn editor(window: &mut Window, cx: &mut Context<EditorState>) -> Edit
     cx.observe_global::<Wrapping>(|editor, cx| editor.update_soft_wrap(wrapping(cx), cx))
         .detach();
     EditorState::new(window, cx).soft_wrap(wrapping(cx))
+}
+
+pub(super) fn set_editor_language(
+    editor: &mut EditorState,
+    path: Option<&Path>,
+    cx: &mut Context<EditorState>,
+) {
+    let language = path
+        .and_then(super::diff::syntax::language_token)
+        .unwrap_or("text");
+    if editor.language_name().as_str() != language {
+        editor.set_highlighter(language.to_owned(), cx);
+    }
 }
 
 pub(super) fn rows() -> ListState {

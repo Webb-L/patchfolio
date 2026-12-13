@@ -1,6 +1,6 @@
 use gpui_kit::{
     App, Global, Hsla, Window,
-    component::{Theme, ThemeMode},
+    component::{Theme, ThemeMode, highlighter::SyntaxColors},
     rgb,
 };
 
@@ -149,6 +149,54 @@ pub(super) fn file_tree_row_colors(
     ]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SyntaxToken {
+    Comment,
+    Keyword,
+    String,
+    Constant,
+    Function,
+    Type,
+}
+
+impl SyntaxToken {
+    pub(super) fn color(self, dark: bool) -> u32 {
+        let colors = match self {
+            Self::Comment => [0x4a586a, 0xb4c1d1],
+            Self::Keyword => [0x633699, 0xd9baff],
+            Self::String => [0x17633e, 0xa3e6bd],
+            Self::Constant => [0x864515, 0xffc58f],
+            Self::Function => [0x225593, 0xa3ceff],
+            Self::Type => [0x175965, 0x96dbe0],
+        };
+        colors[usize::from(dark)]
+    }
+}
+
+fn editor_colors(syntax: &mut SyntaxColors, dark: bool) {
+    let template = syntax.keyword;
+    let style = |token: SyntaxToken| {
+        template.map(|mut style| {
+            style.color = Some(rgb(token.color(dark)).into());
+            style
+        })
+    };
+    syntax.comment = style(SyntaxToken::Comment);
+    syntax.comment_doc = syntax.comment;
+    syntax.keyword = style(SyntaxToken::Keyword);
+    syntax.preproc = syntax.keyword;
+    syntax.string = style(SyntaxToken::String);
+    syntax.string_regex = syntax.string;
+    syntax.constant = style(SyntaxToken::Constant);
+    syntax.boolean = syntax.constant;
+    syntax.number = syntax.constant;
+    syntax.string_escape = syntax.constant;
+    syntax.function = style(SyntaxToken::Function);
+    syntax.attribute = syntax.function;
+    syntax.type_ = style(SyntaxToken::Type);
+    syntax.tag = syntax.type_;
+}
+
 pub(super) fn apply(
     appearance: Appearance,
     palette: ThemePalette,
@@ -166,6 +214,8 @@ pub(super) fn apply(
     let index = usize::from(mode.is_dark());
     let color = |pair: [u32; 2]| -> Hsla { rgb(pair[index]).into() };
     Theme::update(cx, |theme| {
+        let highlight = std::sync::Arc::make_mut(&mut theme.highlight_theme);
+        editor_colors(&mut highlight.style.syntax, mode.is_dark());
         let c = &mut theme.colors;
         c.background = color(colors.background);
         c.sidebar = color(colors.sidebar);
@@ -446,6 +496,41 @@ mod tests {
                 linear * weight
             })
             .sum()
+    }
+
+    #[test]
+    fn code_colors_are_distinct_and_readable_in_both_editor_themes() {
+        use gpui_kit::component::highlighter::HighlightTheme;
+        for (dark, theme) in [
+            (false, HighlightTheme::default_light()),
+            (true, HighlightTheme::default_dark()),
+        ] {
+            let mut syntax = theme.style.syntax.clone();
+            super::editor_colors(&mut syntax, dark);
+            let brightness = |color: Hsla| {
+                let c = Rgba::from(color);
+                luminance([c.r.into(), c.g.into(), c.b.into()])
+            };
+            let mut colors = BTreeSet::new();
+            for name in ["comment", "keyword", "string", "number", "function", "type"] {
+                let color = syntax.style(name).unwrap().color.unwrap();
+                let fg = brightness(color);
+                assert!(colors.insert(fg.to_bits()), "{name}");
+                for background in [
+                    theme.style.editor_background,
+                    theme.style.editor_active_line,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let bg = brightness(background);
+                    assert!(
+                        (bg.max(fg) + 0.05) / (bg.min(fg) + 0.05) >= 4.5,
+                        "{name}, dark={dark}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
