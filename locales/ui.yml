@@ -2925,3 +2925,27 @@ credentials_settings_manage:
 credentials_close:
   en: Close
   zh-CN: 关闭
+files_zoom_actual:
+  en: "Actual size (1)"
+  zh-CN: "原始尺寸 (1)"
+image_back:
+  en: "Back to file tree (Esc)"
+  zh-CN: "返回文件树 (Esc)"
+image_next:
+  en: "Next image (Page Down)"
+  zh-CN: "下一张 (Page Down)"
+image_previous:
+  en: "Previous image (Page Up)"
+  zh-CN: "上一张 (Page Up)"
+image_expand:
+  en: "Expand view"
+  zh-CN: "专注看图"
+image_restore:
+  en: "Restore view"
+  zh-CN: "退出专注"
+image_compare:
+  en: "Compare"
+  zh-CN: "并排对比"
+image_gestures:
+  en: "Scroll to zoom · Drag to pan"
+  zh-CN: "滚轮缩放 · 拖动平移 · 双击切换"

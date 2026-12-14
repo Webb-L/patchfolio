@@ -60,7 +60,7 @@ struct PreviewRows {
 impl PreviewRows {
     fn build(review: &Review, queue: &RefreshQueue, cancel: &AtomicBool) -> Result<Self, GitError> {
         let images = review.image_previews(queue, cancel, |image| {
-            preview::cached_image(image, 2048).ok()
+            preview::cached_image(image, preview::IMAGE_EDGE).ok()
         });
         let mut rows = Self {
             images,
@@ -112,6 +112,9 @@ pub(super) struct ChangesView {
     tree_writing: bool,
     paired: bool,
     source_only: bool,
+    image_side: Option<usize>,
+    image_zoom: [preview::image_view::ImageZoom; 2],
+    after_focus: FocusHandle,
     expanded: bool,
     scroll: ListState,
     x_offset: Rc<Cell<Pixels>>,
@@ -128,6 +131,26 @@ fn side_key(side: Side) -> &'static str {
 }
 
 impl EventEmitter<OpenOrganization> for ChangesView {}
+
+impl preview::image_view::ImageViewer for ChangesView {
+    fn zoom(&mut self, pane: usize) -> &mut preview::image_view::ImageZoom {
+        &mut self.image_zoom[pane]
+    }
+
+    fn adjust(
+        &mut self,
+        action: preview::image_view::Zoom,
+        size: (u32, u32),
+        anchor: Option<Point<Pixels>>,
+    ) {
+        if let Some([before, after]) = self.different_sizes() {
+            self.image_zoom[0].apply(action, before, anchor);
+            self.image_zoom[1].apply(action, after, anchor);
+        } else {
+            self.image_zoom[0].apply(action, size, anchor);
+        }
+    }
+}
 
 impl ChangesView {
     pub(super) fn new(
@@ -157,6 +180,9 @@ impl ChangesView {
             tree_writing: false,
             paired: false,
             source_only: false,
+            image_side: None,
+            image_zoom: Default::default(),
+            after_focus: cx.focus_handle().tab_stop(true),
             expanded: false,
             scroll: preview::rows(),
             x_offset: Rc::default(),
@@ -295,6 +321,16 @@ impl ChangesView {
     }
 
     fn set_preview_rows(&mut self, rows: PreviewRows, cx: &mut App) {
+        if self
+            .rows
+            .images
+            .each_ref()
+            .map(|i| i.as_ref().map(|v| v.size))
+            != rows.images.each_ref().map(|i| i.as_ref().map(|v| v.size))
+        {
+            self.image_zoom = Default::default();
+            self.image_side = None;
+        }
         for version in std::mem::replace(&mut self.rows, rows)
             .images
             .into_iter()
@@ -802,82 +838,159 @@ impl ChangesView {
         .clipboard(path, hunks)
     }
 
+    // Equal-sized versions share a scroll handle. Resized images need their own fit and pan bounds.
+    fn different_sizes(&self) -> Option<[(u32, u32); 2]> {
+        let [Some(before), Some(after)] = &self.rows.images else {
+            return None;
+        };
+        (self.image_side.is_none() && before.size != after.size)
+            .then_some([before.size, after.size])
+    }
+
+    fn image_comparison(&self, cx: &Context<Self>) -> AnyElement {
+        let images = &self.rows.images;
+        let both = images.iter().all(Option::is_some);
+        let active = self.image_side.unwrap_or(usize::from(images[0].is_none()));
+        let focus = [&self.preview_focus, &self.after_focus];
+        let mut bar = Toolbar::new("compare-zoom")
+            .aria_label(message("files_image_preview"))
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .flex_none();
+        if both {
+            let images_differ =
+                images[0].as_ref().map(|i| i.size) != images[1].as_ref().map(|i| i.size);
+            for (side, key) in [
+                (None, "image_compare"),
+                (Some(0), "changes_image_before"),
+                (Some(1), "changes_image_after"),
+            ] {
+                let selected = self.image_side == side;
+                bar = bar.child(
+                    Button::new(key)
+                        .small()
+                        .ghost()
+                        .label(message(key))
+                        .selected(selected)
+                        .toggled(selected)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if this.image_side != side {
+                                if this.image_side.is_none() || side.is_none() || images_differ {
+                                    this.image_zoom = Default::default();
+                                }
+                                this.image_side = side;
+                            }
+                            w.focus(
+                                if side == Some(1) {
+                                    &this.after_focus
+                                } else {
+                                    &this.preview_focus
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                        })),
+                );
+            }
+            bar = bar.child(div().flex_1());
+        }
+        let different = self.different_sizes().is_some();
+        let size = images[active].as_ref().unwrap().size;
+        bar = self.image_zoom[0].controls(bar, !different, size, focus[active], cx);
+        let mut panes = div().flex().flex_1().gap_2().min_w_0().min_h_0();
+        for (i, key) in ["changes_image_before", "changes_image_after"]
+            .into_iter()
+            .enumerate()
+        {
+            if self.image_side.is_some_and(|side| side != i) {
+                continue;
+            }
+            let Some(version) = &images[i] else {
+                let absent = self.review.as_ref().is_some_and(|review| {
+                    matches!(
+                        (i, review.file().status),
+                        (0, FileStatus::Added) | (1, FileStatus::Deleted)
+                    )
+                });
+                let reason = message(if absent {
+                    "changes_image_absent"
+                } else {
+                    "changes_image_unavailable"
+                });
+                bar = bar.child(
+                    Label::new(format!("{} · {reason}", message(key)))
+                        .text_sm()
+                        .truncate(),
+                );
+                continue;
+            };
+            let mut label = format!(
+                "{} · {} × {} px",
+                message(key),
+                version.size.0,
+                version.size.1
+            );
+            let pane = if different { i } else { 0 };
+            let zoom = &self.image_zoom[pane];
+            if different {
+                let scale = zoom
+                    .percent()
+                    .map_or_else(|| message("files_zoom_fit"), |p| format!("{p:.0}%").into());
+                label.push_str(&format!(" · {scale}"));
+            }
+            let viewport = zoom.viewport(
+                &version.image,
+                version.size,
+                pane,
+                label.clone().into(),
+                focus[i],
+                cx,
+            );
+            panes = panes.child(
+                div()
+                    .id(("compare-image", i))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().muted)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .px_2()
+                            .pt_1()
+                            .child(Label::new(label).text_sm().truncate()),
+                    )
+                    .child(viewport),
+            );
+        }
+        div()
+            .id("change-image-preview")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .gap_1()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.expanded {
+                    this.expanded = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(panes)
+            .child(bar)
+            .into_any_element()
+    }
+
     fn preview(&self, paired: bool, compact: bool, cx: &Context<Self>) -> AnyElement {
         if !self.source_only && self.rows.images.iter().any(Option::is_some) {
-            let status = self.review.as_ref().map(|review| review.file().status);
-            return div()
-                .id("change-image-preview")
-                .flex()
-                .gap_2()
-                .min_h_0()
-                .min_w_0()
-                .when_else(
-                    self.expanded,
-                    |panel| panel.flex_1(),
-                    |panel| panel.h(px(if compact { 160. } else { 300. })),
-                )
-                .children(
-                    [
-                        ("changes_image_before", status == Some(FileStatus::Added)),
-                        ("changes_image_after", status == Some(FileStatus::Deleted)),
-                    ]
-                    .into_iter()
-                    .zip(&self.rows.images)
-                    .map(|((key, absent), image)| {
-                        let title = message(key);
-                        let mut pane = div()
-                            .id(key)
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .gap_1()
-                            .rounded(cx.theme().radius)
-                            .bg(cx.theme().muted)
-                            .p_2();
-                        match image {
-                            Some(version) => {
-                                let (width, height) = version.size;
-                                let label = format!("{title} · {width} × {height} px");
-                                pane = pane
-                                    .child(Label::new(label.clone()).truncate().flex_none())
-                                    .child(
-                                        div()
-                                            .id("image")
-                                            .role(Role::Image)
-                                            .aria_label(label)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .child(
-                                                img(version.image.clone())
-                                                    .size_full()
-                                                    .max_w(px(width as f32))
-                                                    .max_h(px(height as f32))
-                                                    .object_fit(ObjectFit::Contain),
-                                            ),
-                                    );
-                            }
-                            None => {
-                                pane = pane.child(Label::new(title)).child(
-                                    Label::new(message(if absent {
-                                        "changes_image_absent"
-                                    } else {
-                                        "changes_image_unavailable"
-                                    }))
-                                    .text_color(cx.theme().muted_foreground),
-                                );
-                            }
-                        }
-                        pane
-                    }),
-                )
-                .into_any_element();
+            return self.image_comparison(cx);
         }
         let count = self.rows.get(paired).len();
         if self.scroll.item_count() != count {
@@ -1314,6 +1427,9 @@ fn cancel_read(read: &mut Option<Arc<AtomicBool>>) {
 
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.source_only && self.different_sizes().is_some() {
+            preview::image_view::ImageZoom::sync_pan(&mut self.image_zoom);
+        }
         let compact = window.viewport_size().height <= px(480.);
         let compact_review = compact && self.pick.is_some();
         let root = div()
@@ -1334,7 +1450,11 @@ impl Render for ChangesView {
                 } else {
                     0.54
                 };
-                panel.flex_none().max_h(relative(height))
+                if !self.source_only && self.rows.images.iter().any(Option::is_some) {
+                    panel.flex_none().h(relative(height))
+                } else {
+                    panel.flex_none().max_h(relative(height))
+                }
             })
             .min_h_0()
             .overflow_hidden()

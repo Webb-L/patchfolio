@@ -98,7 +98,7 @@ impl DocumentContent {
                 if cancel.load(Ordering::Acquire) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
-                match cached_image(source, 2048) {
+                match cached_image(source, crate::ui::preview::IMAGE_EDGE) {
                     Ok(preview) => Self::Image(preview.image, preview.size),
                     Err(err) if err.kind() == io::ErrorKind::FileTooLarge => {
                         Self::External("files_image_large")
@@ -142,7 +142,9 @@ pub(super) struct FilesPage {
     document: Option<Document>,
     inline_blame: inline_blame::InlineBlame,
     editor_unwrapped: bool,
-    image_zoom: image_preview::ImageZoom,
+    image_zoom: crate::ui::preview::image_view::ImageZoom,
+    image_expanded: bool,
+    image_neighbors: [Option<PathBuf>; 2],
     svg_view: SvgView,
     writing: bool,
     retry: Option<(FileAction, Option<ExpectedFile>, String)>,
@@ -219,6 +221,12 @@ impl FilesPage {
             let image = image.clone();
             cx.defer(move |cx| cx.drop_image(image, None));
         }
+        self.refresh_image_neighbors(None);
+        if !self.document.as_ref().is_some_and(|doc| {
+            doc.has_svg_preview() || matches!(&*doc.content, DocumentContent::Image(..))
+        }) {
+            self.image_expanded = false;
+        }
         self.sync_ignore_completion(cx);
     }
 
@@ -272,10 +280,12 @@ impl FilesPage {
         self.loading.clear();
         self.git_changes.clear();
         self.rows.clear();
+        self.image_neighbors = Default::default();
         self.cursor = 0;
     }
 
     fn rebuild_tree(&mut self) {
+        self.refresh_image_neighbors(None);
         let current = self
             .rows
             .get(self.cursor)
@@ -738,6 +748,7 @@ impl FolderView {
                 .as_ref()
                 .is_some_and(|doc| doc.path == path && doc.generation == self.files.generation)
         {
+            cancel(&mut self.files.read);
             self.files.tree_hidden = true;
             self.files.search.hide();
             self.focus_file_document(w, cx);
@@ -780,6 +791,7 @@ impl FolderView {
         let request = Arc::new(AtomicBool::new(false));
         self.files.read = Some(request.clone());
         let pending = request.clone();
+        self.files.refresh_image_neighbors(Some(&path));
         let relative = path.clone();
         let position = hit.as_ref().and_then(|hit| hit.line.zip(hit.column));
         let task = cx.background_executor().spawn(async move {
@@ -840,6 +852,7 @@ impl FolderView {
                         this.focus_file_document(w, cx);
                     }
                     Err(error) => {
+                        this.files.refresh_image_neighbors(None);
                         this.files.notice = Some(failed(error));
                         this.refresh_inline_blame(false, cx);
                     }
@@ -909,6 +922,7 @@ impl FolderView {
     }
 
     fn focus_file_tree(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.files.image_expanded = false;
         self.files.tree_hidden = false;
         let focus = self.files.tree_focus().clone();
         w.on_next_frame(move |w, cx| w.focus(&focus, cx));
@@ -1408,9 +1422,24 @@ impl FolderView {
         self.ensure_files_scope(w, cx);
         self.ensure_markdown(cx);
         let narrow = w.viewport_size().width < px(880.);
-        let navigation = !narrow || !self.files.tree_hidden;
-        let editor = !narrow || !navigation;
         let searching = self.files_search_visible(w);
+        let expanded = !searching
+            && self.files.image_expanded
+            && (self.files.showing_svg()
+                || self
+                    .files
+                    .document
+                    .as_ref()
+                    .is_some_and(|doc| matches!(&*doc.content, DocumentContent::Image(..))));
+        let navigation = if narrow {
+            !self.files.tree_hidden
+        } else {
+            !expanded
+        };
+        let editor = !narrow || !navigation;
+        if expanded && !navigation {
+            return self.file_document_panel(w, cx);
+        }
         let busy = self.file_navigation_busy();
         let can_expand = !self.files.scope_loading
             && self.files.scope.is_some()
@@ -2038,10 +2067,7 @@ impl FolderView {
             preview
         } else {
             match doc.content.as_ref() {
-                DocumentContent::Image(image, size) => {
-                    toolbar = self.image_zoom_toolbar(toolbar, *size, cx);
-                    self.image_viewport(image, *size, cx)
-                }
+                DocumentContent::Image(image, size) => self.image_viewport(image, *size, cx),
                 DocumentContent::Large(excerpt, location) => {
                     let wrap = crate::ui::preview::wrapping(cx);
                     v_flex()

@@ -1,3 +1,4 @@
+pub(super) mod image_view;
 use crate::{files::EncodedImage, storage::AppSettings};
 use gpui_kit::{base::ScrollbarHandle, component::input::EditorState, *};
 use std::{
@@ -8,6 +9,8 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, OnceLock},
 };
+
+pub(super) const IMAGE_EDGE: u32 = 4096;
 
 #[derive(Clone)]
 pub(super) struct ImagePreview {
@@ -50,7 +53,8 @@ pub(super) fn cached_image(source: EncodedImage, edge: u32) -> io::Result<ImageP
             image: raster_render_image(rgba, edge),
         })
     });
-    trim_images(&mut CACHE.lock().unwrap(), 64 * 1024 * 1024);
+    // Three 3840 × 2160 BGRA previews fit without evicting one another.
+    trim_images(&mut CACHE.lock().unwrap(), 96 * 1024 * 1024);
     result.clone().map_err(Into::into)
 }
 

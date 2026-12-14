@@ -1,6 +1,6 @@
 use super::*;
 use crate::files::{EncodedImage, MAX_SVG_BYTES};
-use gpui_kit::component::scroll::ScrollbarAxis;
+use crate::ui::preview::image_view::{ImageViewer, ImageZoom};
 
 #[derive(Default)]
 pub(super) enum SvgView {
@@ -21,66 +21,51 @@ impl FilesPage {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ImageZoom {
-    percent: Option<f32>,
-    scroll: ScrollHandle,
-}
-
-#[derive(Clone, Copy)]
-enum ZoomAction {
-    Out,
-    In,
-    Fit,
-}
-
-impl ZoomAction {
-    const ALL: [(Self, &'static str, &'static str, assets::IconName); 3] = [
-        (
-            Self::Out,
-            "files-zoom-out",
-            "files_zoom_out",
-            assets::IconName::Minus,
-        ),
-        (
-            Self::In,
-            "files-zoom-in",
-            "files_zoom_in",
-            assets::IconName::Plus,
-        ),
-        (
-            Self::Fit,
-            "files-zoom-fit",
-            "files_zoom_fit",
-            assets::IconName::Maximize,
-        ),
-    ];
-
-    fn apply(self, zoom: &mut ImageZoom, (width, height): (u32, u32)) {
-        let fit = || {
-            let bounds = zoom.scroll.bounds().size;
-            let width_ratio = f32::from(bounds.width - px(32.)) / width as f32;
-            let height_ratio = f32::from(bounds.height - px(32.)) / height as f32;
-            (100. * width_ratio.min(height_ratio)).clamp(1., 100.)
-        };
-        let scale = zoom.percent.unwrap_or_else(fit);
-        zoom.percent = match self {
-            Self::Out => Some((scale / 1.25).max(1.)),
-            Self::In => Some((scale * 1.25).min(400.)),
-            Self::Fit => None,
-        };
-        if zoom.percent.is_none() {
-            zoom.scroll.set_offset(point(px(0.), px(0.)));
-        }
+impl ImageViewer for FolderView {
+    fn zoom(&mut self, _: usize) -> &mut ImageZoom {
+        &mut self.files.image_zoom
     }
+}
 
-    fn enabled(self, zoom: &ImageZoom) -> bool {
-        match (self, zoom.percent) {
-            (Self::Out, Some(scale)) => scale > 1.,
-            (Self::In, Some(scale)) => scale < 400.,
-            (Self::Fit, None) => false,
-            _ => true,
-        }
+fn image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            [
+                "png", "jpg", "jpeg", "jfif", "gif", "bmp", "ico", "tiff", "tif", "webp", "svg",
+            ]
+            .iter()
+            .any(|name| ext.eq_ignore_ascii_case(name))
+        })
+}
+
+impl FilesPage {
+    // Resolve neighbors on navigation and directory updates, never on each drag frame.
+    pub(super) fn refresh_image_neighbors(&mut self, pending: Option<&Path>) {
+        self.image_neighbors = [None, None];
+        let Some(doc) = self.document.as_ref().filter(|doc| {
+            doc.generation == self.generation
+                && (doc.has_svg_preview() || matches!(&*doc.content, DocumentContent::Image(..)))
+        }) else {
+            return;
+        };
+        let current = pending.unwrap_or(&doc.path);
+        let Some(siblings) = current.parent().and_then(|parent| self.dirs.get(parent)) else {
+            return;
+        };
+        let Some(pos) = siblings.iter().position(|row| row.entry.path == current) else {
+            return;
+        };
+        let eligible = |row: &&ListedEntry| {
+            row.entry.kind == EntryKind::File
+                && image_path(&row.entry.path)
+                && (!self.changed_only || git_status(&self.git_changes, &row.entry.path).is_some())
+        };
+        self.image_neighbors = [
+            siblings[..pos].iter().rev().find(eligible),
+            siblings[pos + 1..].iter().find(eligible),
+        ]
+        .map(|row| row.map(|r| r.entry.path.clone()));
     }
 }
 
@@ -142,10 +127,7 @@ impl FolderView {
         cx: &Context<Self>,
     ) -> (Toolbar, AnyElement) {
         match &self.files.svg_view {
-            SvgView::Image(image, size) => (
-                self.image_zoom_toolbar(toolbar, *size, cx),
-                self.image_viewport(image, *size, cx),
-            ),
+            SvgView::Image(image, size) => (toolbar, self.image_viewport(image, *size, cx)),
             SvgView::Source => unreachable!("SVG viewport requested in source mode"),
             view => (
                 toolbar,
@@ -166,150 +148,113 @@ impl FolderView {
         }
     }
 
-    pub(super) fn image_zoom_toolbar(
-        &self,
-        mut toolbar: Toolbar,
-        (width, height): (u32, u32),
-        cx: &Context<Self>,
-    ) -> Toolbar {
-        let zoom = &self.files.image_zoom;
-        toolbar = toolbar.child(
-            Label::new(format!("{width} × {height} px")).text_color(cx.theme().muted_foreground),
-        );
-        for (action, id, key, icon) in ZoomAction::ALL {
-            toolbar = toolbar.child(
-                file_icon_button(id, key, icon)
-                    .small()
-                    .disabled(!action.enabled(zoom))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        action.apply(&mut this.files.image_zoom, (width, height));
-                        cx.notify();
-                    })),
-            );
+    fn step_image(&mut self, next: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.files.image_neighbors[usize::from(next)].clone() {
+            self.navigate_file(path, None, w, cx);
         }
-        toolbar.child(Label::new(zoom.percent.map_or_else(
-            || message("files_zoom_fit"),
-            |percent| format!("{percent:.0}%").into(),
-        )))
     }
 
     pub(super) fn image_viewport(
         &self,
         image: &Arc<RenderImage>,
-        (width, height): (u32, u32),
+        size: (u32, u32),
         cx: &Context<Self>,
     ) -> AnyElement {
         let zoom = &self.files.image_zoom;
-        let image = img(image.clone());
-        let body = if let Some(percent) = zoom.percent {
-            let width = px(width as f32 * percent / 100.);
-            let height = px(height as f32 * percent / 100.);
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .w(width + px(32.))
-                .h(height + px(32.))
-                .min_w_full()
-                .min_h_full()
-                .child(image.flex_none().w(width).h(height))
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size_full()
-                .p_4()
-                .child(
-                    image
-                        .size_full()
-                        .max_w(px(width as f32))
-                        .max_h(px(height as f32))
-                        .object_fit(ObjectFit::Contain),
-                )
-        };
-        let owner = cx.entity().downgrade();
-        let ring = cx.theme().ring;
-        context_menu::attach(
-            div()
-                .id("files-image-preview")
-                .role(Role::Image)
-                .aria_label(message("files_image_preview"))
-                .track_focus(self.files.preview_focus())
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .relative()
-                .border_1()
-                .border_color(gpui_kit::transparent_black())
-                .focus_visible(move |style| style.border_color(ring))
-                .overflow_hidden()
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                    let zoom = &mut this.files.image_zoom;
-                    let key = event.keystroke.key.as_str();
-                    let step = px(48.);
-                    let delta = match key {
-                        "left" => point(step, px(0.)),
-                        "right" => point(-step, px(0.)),
-                        "up" => point(px(0.), step),
-                        "down" => point(px(0.), -step),
-                        "=" | "+" | "-" | "0" => {
-                            let action = match key {
-                                "-" => ZoomAction::Out,
-                                "0" => ZoomAction::Fit,
-                                _ => ZoomAction::In,
-                            };
-                            action.apply(zoom, (width, height));
-                            cx.stop_propagation();
-                            cx.notify();
-                            return;
-                        }
-                        _ => return,
-                    };
-                    let offset = zoom.scroll.offset() + delta;
-                    let max = zoom.scroll.max_offset();
-                    zoom.scroll.set_offset(point(
-                        offset.x.clamp(-max.x, px(0.)),
-                        offset.y.clamp(-max.y, px(0.)),
-                    ));
-                    cx.stop_propagation();
-                    cx.notify();
+        let focus = self.files.preview_focus();
+        let mut bar = Toolbar::new("image-navigation")
+            .aria_label(message("files_image_preview"))
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_1()
+            .flex_none()
+            .px_2()
+            .py_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                file_icon_button("image-tree", "image_back", assets::IconName::PanelLeft)
+                    .on_click(cx.listener(|this, _, w, cx| this.return_to_tree(w, cx))),
+            );
+        for (next, key, icon) in [
+            (false, "image_previous", assets::IconName::ArrowLeft),
+            (true, "image_next", assets::IconName::ArrowRight),
+        ] {
+            bar = bar.child(
+                file_icon_button(key, key, icon)
+                    .disabled(self.files.image_neighbors[usize::from(next)].is_none())
+                    .on_click(cx.listener(move |this, _, w, cx| this.step_image(next, w, cx))),
+            );
+        }
+        bar = bar
+            .child(
+                Label::new(format!("{} × {} px", size.0, size.1))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_center()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message("image_gestures")),
+            );
+        bar = zoom.controls(bar, true, size, focus, cx);
+        let expanded = self.files.image_expanded;
+        bar = bar.child(
+            Button::new("image-expand")
+                .small()
+                .ghost()
+                .label(message(if expanded {
+                    "image_restore"
+                } else {
+                    "image_expand"
                 }))
-                .child(
-                    div()
-                        .id("files-image-scroll")
-                        .size_full()
-                        .overflow_scroll()
-                        .track_scroll(&zoom.scroll)
-                        .child(body),
-                )
-                .scrollbar(&zoom.scroll, ScrollbarAxis::Both),
-            move |mut menu, _, cx| {
-                for (action, _, key, _) in ZoomAction::ALL {
-                    let enabled = owner
-                        .upgrade()
-                        .is_some_and(|view| action.enabled(&view.read(cx).files.image_zoom));
-                    menu = menu.item(context_menu::target_item(
-                        message(key),
-                        enabled,
-                        owner.clone(),
-                        move |this, _, cx| {
-                            let Some(DocumentContent::Image(_, size)) =
-                                this.files.document.as_ref().map(|doc| doc.content.as_ref())
-                            else {
-                                return false;
-                            };
-                            action.apply(&mut this.files.image_zoom, *size);
-                            cx.notify();
-                            true
-                        },
-                    ));
+                .on_click(cx.listener(|this, _, w, cx| this.expand_image(w, cx))),
+        );
+        v_flex()
+            .id("files-image-preview")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                if event.keystroke.modifiers.number_of_modifiers() != 0 {
+                    return;
                 }
-                menu
-            },
-        )
-        .into_any_element()
+                match event.keystroke.key.as_str() {
+                    "escape" if this.files.image_expanded => this.expand_image(w, cx),
+                    "escape" | "f6" => this.return_to_tree(w, cx),
+                    "f" => this.expand_image(w, cx),
+                    "pageup" => this.step_image(false, w, cx),
+                    "pagedown" => this.step_image(true, w, cx),
+                    "left" | "right"
+                        if this.files.image_zoom.fitting()
+                            && this.files.preview_focus().is_focused(w) =>
+                    {
+                        this.step_image(event.keystroke.key == "right", w, cx)
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(zoom.viewport(image, size, 0, message("files_image_preview"), focus, cx))
+            .child(bar)
+            .into_any_element()
+    }
+
+    fn return_to_tree(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        cancel(&mut self.files.read);
+        self.files.refresh_image_neighbors(None);
+        self.focus_file_tree(w, cx);
+    }
+
+    fn expand_image(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.files.image_expanded = !self.files.image_expanded;
+        self.focus_file_document(w, cx);
+        cx.notify();
     }
 }

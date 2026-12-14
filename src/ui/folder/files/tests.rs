@@ -233,3 +233,34 @@ fn image_preview_reuses_unchanged_pixels_and_rechecks_replacements() {
     fs::remove_file(file).unwrap();
     assert!(read().is_err());
 }
+
+#[test]
+fn image_navigation_follows_siblings_skipping_other_files_and_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let (queue, _) = RefreshQueue::channel();
+    let scope = FileScope::new(root.path().to_owned(), Vec::new(), queue).unwrap();
+    for file in ["a.JPG", "b.txt", "d.svg", "e.webp"] {
+        fs::write(root.path().join(file), "").unwrap();
+    }
+    fs::create_dir(root.path().join("c.png")).unwrap();
+    let mut page = FilesPage::default();
+    page.dirs.insert(
+        PathBuf::new(),
+        scope.listed_entries(Path::new(""), None).unwrap(),
+    );
+    page.document = Some(super::Document {
+        path: "d.svg".into(),
+        generation: page.generation,
+        content: Arc::new(super::DocumentContent::Large(None, None)),
+    });
+    page.rebuild_tree();
+    assert_eq!(
+        page.image_neighbors,
+        [Some("a.JPG".into()), Some("e.webp".into())]
+    );
+    page.refresh_image_neighbors(Some(Path::new("e.webp")));
+    assert_eq!(page.image_neighbors, [Some("d.svg".into()), None]);
+    page.changed_only = true;
+    page.rebuild_tree();
+    assert_eq!(page.image_neighbors, [None, None]);
+}
