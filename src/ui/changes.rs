@@ -54,21 +54,13 @@ struct PreviewRows {
     unified: Vec<PreviewRow>,
     paired: Vec<PreviewRow>,
     max_columns: usize,
-    images: [Option<ImageVersion>; 2],
-}
-
-struct ImageVersion {
-    image: Arc<RenderImage>,
-    size: (u32, u32),
+    images: [Option<preview::ImagePreview>; 2],
 }
 
 impl PreviewRows {
     fn build(review: &Review, queue: &RefreshQueue, cancel: &AtomicBool) -> Result<Self, GitError> {
-        let images = review.image_previews(queue, cancel).map(|image| {
-            image.map(|image| ImageVersion {
-                size: image.dimensions(),
-                image: preview::raster_render_image(image, 2048),
-            })
+        let images = review.image_previews(queue, cancel, |image| {
+            preview::cached_image(image, 2048).ok()
         });
         let mut rows = Self {
             images,
@@ -308,7 +300,15 @@ impl ChangesView {
             .into_iter()
             .flatten()
         {
-            cx.defer(move |cx| cx.drop_image(version.image, None));
+            if !self
+                .rows
+                .images
+                .iter()
+                .flatten()
+                .any(|next| Arc::ptr_eq(&next.image, &version.image))
+            {
+                cx.defer(move |cx| cx.drop_image(version.image, None));
+            }
         }
     }
 

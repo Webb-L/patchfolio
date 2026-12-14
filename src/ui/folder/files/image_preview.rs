@@ -1,5 +1,5 @@
 use super::*;
-use crate::files::{MAX_SVG_BYTES, svg_image};
+use crate::files::{EncodedImage, MAX_SVG_BYTES};
 use gpui_kit::component::scroll::ScrollbarAxis;
 
 #[derive(Default)]
@@ -107,18 +107,16 @@ impl FolderView {
                 Some(source) if source.len() as u64 > MAX_SVG_BYTES => {
                     Err(io::ErrorKind::FileTooLarge.into())
                 }
-                Some(source) => svg_image(source.to_string().as_bytes()),
+                Some(source) => Ok(EncodedImage::svg(source.to_string().into_bytes())),
                 // The source editor may show only an excerpt of a long Base64 attribute.
                 None => scope
                     .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
                     .and_then(|scope| scope.change_image(&path, true))
                     .and_then(|image| image.ok_or_else(|| io::ErrorKind::InvalidData.into())),
-            };
+            }
+            .and_then(|image| cached_image(image, 2048));
             match image {
-                Ok(image) => {
-                    let size = image.dimensions();
-                    SvgView::Image(raster_render_image(image, 2048), size)
-                }
+                Ok(preview) => SvgView::Image(preview.image, preview.size),
                 Err(err) if err.kind() == io::ErrorKind::FileTooLarge => {
                     SvgView::Failed("files_image_large")
                 }

@@ -9,7 +9,7 @@ use super::{
     repository::{RefreshQueue, Worktree, WriteError, WriteScope, git_string},
 };
 use crate::files::{
-    FileScope, MAX_IMAGE_BYTES, MAX_SVG_BYTES, decode_change_image, image_format, svg_path,
+    EncodedImage, FileScope, MAX_IMAGE_BYTES, MAX_SVG_BYTES, image_format, svg_path,
 };
 use std::{
     borrow::Cow,
@@ -590,7 +590,7 @@ fn blob_image(
     object: &OsStr,
     svg: bool,
     cancel: &AtomicBool,
-) -> Option<image::RgbaImage> {
+) -> Option<EncodedImage> {
     let mut bytes = Vec::new();
     super::stream_with_mode(
         &tree.root_path,
@@ -616,7 +616,7 @@ fn blob_image(
         },
     )
     .ok()?;
-    decode_change_image(bytes, svg).ok().flatten()
+    EncodedImage::from_bytes(bytes, svg)
 }
 
 pub(super) fn diff_args<'a>() -> Vec<&'a OsStr> {
@@ -921,11 +921,12 @@ impl Review {
         &self.diff
     }
 
-    pub(crate) fn image_previews(
+    pub(crate) fn image_previews<T: Send>(
         &self,
         queue: &RefreshQueue,
         cancel: &AtomicBool,
-    ) -> [Option<image::RgbaImage>; 2] {
+        prepare: impl Fn(EncodedImage) -> Option<T> + Sync,
+    ) -> [Option<T>; 2] {
         let file = self.file();
         let source = file.old_path.as_deref().unwrap_or(&file.path);
         let svg = svg_path(source) || svg_path(&file.path);
@@ -940,8 +941,14 @@ impl Review {
             let (_, oid) = self.basis.index_entry(path)?;
             blob_image(&self.tree, &git_string(oid).ok()?, svg, cancel)
         };
+        // Finish each preview on its decoder thread so the two thumbnails can overlap.
+        let finish = |image| {
+            (!cancel.load(Ordering::Acquire))
+                .then(|| prepare(image))
+                .flatten()
+        };
         let before = || {
-            if self.side == Side::Staged {
+            let image = if self.side == Side::Staged {
                 self.basis.head.oid.as_ref().and_then(|oid| {
                     let mut object = OsString::from(oid);
                     object.push(":");
@@ -950,14 +957,15 @@ impl Review {
                 })
             } else {
                 index_image(source)
-            }
+            }?;
+            finish(image)
         };
         let after = || {
             if cancel.load(Ordering::Acquire) {
                 return None;
             }
             if self.side == Side::Staged {
-                index_image(&file.path)
+                index_image(&file.path).and_then(finish)
             } else {
                 let scope = FileScope::new(
                     self.tree.root_path.clone(),
@@ -965,15 +973,15 @@ impl Review {
                     queue.clone(),
                 )
                 .ok()?;
-                let bytes = scope.change_image_bytes(&file.path, svg).ok()??;
+                let image = scope.change_image(&file.path, svg).ok()??;
                 std::thread::scope(|scope| {
                     // Recheck the working version after reading it, alongside image decoding.
                     let current = scope.spawn(|| {
                         snapshot(&self.tree, self.side, &self.file, cancel, self.patch_mode)
                             .is_ok_and(|current| current.as_ref() == Some(&self.basis))
                     });
-                    let image = decode_change_image(bytes, svg).ok().flatten();
-                    image.filter(|_| {
+                    let preview = finish(image);
+                    preview.filter(|_| {
                         current.join().expect("image validation worker panicked")
                             && !cancel.load(Ordering::Acquire)
                     })
@@ -1303,9 +1311,9 @@ mod tests {
             changes.review(side, pos, &cancel).unwrap()
         };
         let pixels = |review: &Review| {
-            review
-                .image_previews(&queue, &cancel)
-                .map(|side| side.map(|image| image.get_pixel(0, 0).0[0]))
+            review.image_previews(&queue, &cancel, |image| {
+                Some(image.decode().ok()?.get_pixel(0, 0).0[0])
+            })
         };
         assert_eq!(
             pixels(&review(Side::Staged, "image [literal]")),
@@ -1394,8 +1402,8 @@ mod tests {
             assert!(review.partial());
             assert_eq!(
                 review
-                    .image_previews(&queue, &cancel)
-                    .map(|image| image.unwrap().width()),
+                    .image_previews(&queue, &cancel, |image| Some(image.decode().ok()?.width()))
+                    .map(Option::unwrap),
                 widths,
             );
         }

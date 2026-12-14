@@ -8,7 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
     io::{Cursor, Read},
-    sync::{Arc, LazyLock, OnceLock},
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -16,6 +16,7 @@ const SIZE: u32 = 64;
 const MAX_SIDE: u32 = 512;
 const MAX_BYTES: u64 = 256 * 1024;
 const MAX_CACHED: usize = 512;
+const MAX_IN_FLIGHT: usize = 8;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const GITHUB_CDN: &str = "avatars.githubusercontent.com";
 
@@ -122,10 +123,6 @@ enum CacheEntry {
 }
 
 fn avatar_image(source: AvatarSource, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-    // Leave a background worker free for file and Git reads on small machines.
-    static MAX_IN_FLIGHT: LazyLock<usize> = LazyLock::new(|| {
-        std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).clamp(1, 4))
-    });
     let cache = cx.default_global::<AvatarCache>();
     cache.clock += 1;
     if let Some(CacheEntry::Ready { image, last_used }) = cache.entries.get_mut(&source) {
@@ -134,7 +131,7 @@ fn avatar_image(source: AvatarSource, window: &Window, cx: &mut App) -> Option<A
     }
     cache.waiting_views.insert(window.current_view());
     // A newly visible row can try again when a slot opens, without queueing scrolled-away rows.
-    if cache.in_flight >= *MAX_IN_FLIGHT || cache.entries.contains_key(&source) {
+    if cache.in_flight >= MAX_IN_FLIGHT || cache.entries.contains_key(&source) {
         return None;
     }
     let evicted = if cache.entries.len() >= MAX_CACHED {
@@ -159,12 +156,16 @@ fn avatar_image(source: AvatarSource, window: &Window, cx: &mut App) -> Option<A
     if let Some(image) = evicted {
         cx.defer(move |cx| cx.drop_image(image, None));
     }
-    let task = cx.background_executor().spawn(async move {
-        let image = fetch_avatar(&source);
-        (source, image)
-    });
+    // Blocking network waits must not occupy GPUI workers needed by local previews and Git.
+    let (send, result) = async_channel::bounded(1);
+    let requested = source.clone();
+    let _ = std::thread::Builder::new()
+        .name("patchfolio-avatar".into())
+        .spawn(move || {
+            let _ = send.try_send(fetch_avatar(&requested));
+        });
     cx.spawn(async move |cx| {
-        let (source, image) = task.await;
+        let image = result.recv().await.unwrap_or(None);
         cx.update(|cx| {
             let cache = cx.global_mut::<AvatarCache>();
             cache.in_flight -= 1;
@@ -241,7 +242,7 @@ fn fetch_avatar(source: &AvatarSource) -> Option<Arc<RenderImage>> {
 }
 
 fn decode_avatar(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    use ::image::{Frame, ImageFormat, ImageReader, Limits};
+    use ::image::{ImageFormat, ImageReader, Limits};
 
     if bytes.len() as u64 > MAX_BYTES {
         return None;
@@ -260,12 +261,8 @@ fn decode_avatar(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(4 * 1024 * 1024);
     reader.limits(limits);
-    let mut rgba = reader.decode().ok()?.thumbnail(SIZE, SIZE).into_rgba8();
-    // GPUI stores atlas pixels in BGRA order.
-    for pixel in rgba.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new([Frame::new(rgba)])))
+    let rgba = reader.decode().ok()?.into_rgba8();
+    Some(super::preview::raster_render_image(rgba, SIZE))
 }
 
 #[cfg(test)]
@@ -319,12 +316,14 @@ mod tests {
 
         let png = |width| {
             let mut bytes = Cursor::new(Vec::new());
-            RgbaImage::new(width, 1)
+            RgbaImage::from_pixel(width, 1, ::image::Rgba([20, 40, 60, 80]))
                 .write_to(&mut bytes, ImageFormat::Png)
                 .unwrap();
             bytes.into_inner()
         };
-        assert!(decode_avatar(&png(SIZE)).is_some());
+        let avatar = decode_avatar(&png(SIZE * 2)).unwrap();
+        assert_eq!(avatar.size(0).width.0, SIZE as i32);
+        assert_eq!(&avatar.as_bytes(0).unwrap()[..4], &[60, 40, 20, 80]);
         assert!(decode_avatar(&png(MAX_SIDE + 1)).is_none());
         assert!(decode_avatar(b"<html>not an avatar</html>").is_none());
         assert!(decode_avatar(&vec![0; MAX_BYTES as usize + 1]).is_none());

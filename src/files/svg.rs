@@ -201,7 +201,12 @@ mod tests {
             scope.preview(path).unwrap(),
             FilePreview::Large(_)
         ));
-        let image = scope.change_image(path, true).unwrap().unwrap();
+        let image = scope
+            .change_image(path, true)
+            .unwrap()
+            .unwrap()
+            .decode()
+            .unwrap();
         assert_eq!(image.get_pixel(4, 4).0, [40, 120, 240, 255]);
     }
 

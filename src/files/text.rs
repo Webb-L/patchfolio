@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use super::image::{decode_image, probe_image};
+use super::image::{EncodedImage, probe_image};
 use super::path::{FileIdentity, FileScope, open_file, open_regular_file, stale};
 use super::platform::{Stage, create_file, rename};
 
@@ -16,11 +16,10 @@ const EXCERPT_BYTES: usize = 8 * 1024;
 
 pub(crate) enum FilePreview {
     Text(TextDocument),
-    Image(::image::RgbaImage),
+    Image(EncodedImage),
     Large(Option<String>),
     External,
     ImageTooLarge,
-    InvalidImage,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,13 +49,10 @@ impl FileScope {
         let Some(format) = probe_image(&mut file)? else {
             return read_text(&file, true);
         };
-        match decode_image(file, format) {
+        match EncodedImage::read(file, format) {
             Ok(image) => Ok(FilePreview::Image(image)),
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
                 Ok(FilePreview::ImageTooLarge)
-            }
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                Ok(FilePreview::InvalidImage)
             }
             Err(error) => Err(error),
         }

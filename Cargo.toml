@@ -9,6 +9,18 @@ publish = false
 [profile.release]
 strip = "symbols"
 
+# Keep decoding and thumbnail generation responsive in debug builds.
+[profile.dev.package]
+image = { opt-level = 3 }
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+image-webp = { opt-level = 3 }
+gif = { opt-level = 3 }
+tiff = { opt-level = 3 }
+weezl = { opt-level = 3 }
+"sha2@0.11" = { opt-level = 3 }
+
 [dependencies]
 async-channel = "2"
 cap-fs-ext = "=4.0.3"

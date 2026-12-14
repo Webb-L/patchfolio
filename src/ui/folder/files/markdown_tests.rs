@@ -168,18 +168,24 @@ fn markdown_discovers_and_loads_only_scoped_local_images() {
             PathBuf::from("table.png")
         ]
     );
-    let images = load_preview_images(&scope, paths.clone(), &Default::default(), &canceled)
-        .expect("active preview");
+    let previous = Default::default();
+    let mut loading = load_preview_images(&scope, paths.clone(), &previous, &canceled);
+    let first = loading.next().expect("first image ready");
+    assert_eq!(first.0, paths[0]);
+    canceled.store(true, Ordering::Release);
+    assert!(loading.next().is_none());
+    canceled.store(false, Ordering::Release);
+    let images: super::PreviewImages =
+        load_preview_images(&scope, paths.clone(), &previous, &canceled).collect();
     for path in &paths {
         let image = images[path].as_ref().expect("decoded local image");
         assert_eq!((image.size(0).width.0, image.size(0).height.0), (8, 4));
         assert_eq!(image.as_bytes(0).unwrap()[..4], [20, 90, 230, 255]);
     }
     std::fs::remove_file(root.join("inline image.png")).unwrap();
-    let cached = load_preview_images(&scope, paths.clone(), &images, &canceled).unwrap();
+    let cached: super::PreviewImages =
+        load_preview_images(&scope, paths.clone(), &images, &canceled).collect();
     assert_eq!(cached[&paths[0]], images[&paths[0]]);
-    canceled.store(true, Ordering::Release);
-    assert!(load_preview_images(&scope, paths, &images, &canceled).is_none());
 }
 
 #[test]

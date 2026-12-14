@@ -501,33 +501,27 @@ fn load_preview_images(
     paths: Vec<PathBuf>,
     previous: &PreviewImages,
     canceled: &AtomicBool,
-) -> Option<PreviewImages> {
-    let mut images = BTreeMap::new();
+) -> impl Iterator<Item = (PathBuf, Option<Arc<RenderImage>>)> {
     let mut remaining = MAX_MARKDOWN_IMAGE_BYTES;
     // Keep decoded memory bounded even for documents with many embedded previews.
-    for path in paths {
-        if canceled.load(Ordering::Acquire) {
+    paths.into_iter().map_while(move |path| {
+        if remaining == 0 || canceled.load(Ordering::Acquire) {
             return None;
         }
         let image = previous.get(&path).cloned().unwrap_or_else(|| {
             scope
-                .raster_image(&path)
+                .change_image(&path, false)
                 .ok()
                 .flatten()
-                .map(|rgba| raster_render_image(rgba, MARKDOWN_IMAGE_EDGE))
+                .filter(|_| !canceled.load(Ordering::Acquire))
+                .and_then(|source| cached_image(source, MARKDOWN_IMAGE_EDGE).ok())
+                .map(|preview| preview.image)
         });
         if let Some(bytes) = image.as_ref().and_then(|image| image.as_bytes(0)) {
-            let Some(left) = remaining.checked_sub(bytes.len()) else {
-                break;
-            };
-            remaining = left;
+            remaining = remaining.checked_sub(bytes.len())?;
         }
-        images.insert(path, image);
-        if remaining == 0 {
-            break;
-        }
-    }
-    Some(images)
+        Some((path, image))
+    })
 }
 
 impl FolderView {
@@ -600,6 +594,10 @@ impl FolderView {
         let request = Arc::new(AtomicBool::new(false));
         state.image_request = Some(request.clone());
         let paths = &metadata.image_paths;
+        if paths.is_empty() {
+            state.replace_images(PreviewImages::new(), cx);
+            return;
+        }
         if paths.len() == state.images.len()
             && paths.iter().all(|path| state.images.contains_key(path))
         {
@@ -607,20 +605,42 @@ impl FolderView {
         }
         let paths = paths.clone();
         let previous = state.images.clone();
+        // Keep cached images visible during edits until their replacements are ready.
+        let incremental = previous.is_empty();
         let pending = request.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { load_preview_images(&scope, paths, &previous, &pending) });
-        cx.spawn(async move |view, cx| {
-            let Some(images) = task.await else {
-                return;
-            };
-            let _ = view.update(cx, |this, cx| {
-                if !request.load(Ordering::Acquire) {
-                    this.files.markdown.replace_images(images, cx);
-                    cx.notify();
+        let (send, receive) = async_channel::bounded(1);
+        cx.background_executor()
+            .spawn(async move {
+                let mut batch = PreviewImages::new();
+                for (path, image) in load_preview_images(&scope, paths, &previous, &pending) {
+                    batch.insert(path, image);
+                    if incremental
+                        && send.is_empty()
+                        && send.send(std::mem::take(&mut batch)).await.is_err()
+                    {
+                        return;
+                    }
                 }
-            });
+                if !batch.is_empty() {
+                    let _ = send.send(batch).await;
+                }
+            })
+            .detach();
+        cx.spawn(async move |view, cx| {
+            while let Ok(batch) = receive.recv().await {
+                if request.load(Ordering::Acquire) {
+                    return;
+                }
+                let _ = view.update(cx, |this, cx| {
+                    let state = &mut this.files.markdown;
+                    if incremental {
+                        Arc::make_mut(&mut state.images).extend(batch);
+                    } else {
+                        state.replace_images(batch, cx);
+                    }
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }

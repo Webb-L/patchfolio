@@ -199,3 +199,37 @@ fn directory_refresh_keeps_failed_and_superseded_listings() {
     );
     assert!(!page.directory_cancel.load(Ordering::Acquire));
 }
+
+#[test]
+fn image_preview_reuses_unchanged_pixels_and_rechecks_replacements() {
+    use super::DocumentContent;
+
+    let root = tempfile::tempdir().unwrap();
+    let (queue, _) = RefreshQueue::channel();
+    let scope = FileScope::new(root.path().to_owned(), Vec::new(), queue).unwrap();
+    let path = Path::new("preview.bmp");
+    let file = root.path().join(path);
+    let write = |red| {
+        ::image::RgbImage::from_pixel(8, 4, ::image::Rgb([red, 0, 0]))
+            .save(&file)
+            .unwrap();
+    };
+    let read = || DocumentContent::read(&scope, path, &Default::default());
+    write(10);
+    let original = read().unwrap();
+    assert!(matches!(&*original, DocumentContent::Image(_, (8, 4))));
+    assert!(original.same_snapshot(&read().unwrap()));
+    write(20);
+    let replaced = read().unwrap();
+    assert!(!original.same_snapshot(&replaced));
+    assert!(
+        matches!(&*replaced, DocumentContent::Image(image, _) if image.as_bytes(0).unwrap()[2] == 20)
+    );
+    fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+    assert!(matches!(
+        &*read().unwrap(),
+        DocumentContent::External("files_image_invalid")
+    ));
+    fs::remove_file(file).unwrap();
+    assert!(read().is_err());
+}

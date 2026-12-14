@@ -2,6 +2,7 @@ use ::image::{
     DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbaImage,
 };
 use cap_std::fs::File;
+use sha2::{Digest, Sha256};
 use std::{
     io::{self, Cursor, Read, Seek},
     path::Path,
@@ -17,29 +18,58 @@ const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_ALLOC: u64 = 128 * 1024 * 1024;
 
+pub(crate) struct EncodedImage {
+    bytes: Vec<u8>,
+    format: Option<ImageFormat>,
+}
+
+impl EncodedImage {
+    pub(super) fn read(file: File, format: ImageFormat) -> io::Result<Self> {
+        Ok(Self {
+            bytes: image_bytes(file, MAX_IMAGE_BYTES)?,
+            format: Some(format),
+        })
+    }
+
+    pub(crate) fn from_bytes(bytes: Vec<u8>, svg: bool) -> Option<Self> {
+        let format = image_format(&bytes);
+        (format.is_some() || svg).then_some(Self { bytes, format })
+    }
+
+    pub(crate) fn svg(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            format: None,
+        }
+    }
+
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(
+            self.format
+                .map_or("image/svg+xml", |format| format.to_mime_type()),
+        );
+        hash.update(&self.bytes);
+        hash.finalize().into()
+    }
+
+    pub(crate) fn decode(self) -> io::Result<RgbaImage> {
+        match self.format {
+            Some(format) => decode_bytes(self.bytes, format, MAX_PIXELS),
+            None => svg_image(&self.bytes),
+        }
+    }
+}
+
 impl FileScope {
-    pub(crate) fn raster_image(&self, path: &Path) -> io::Result<Option<RgbaImage>> {
-        self.change_image(path, false)
-    }
-
-    pub(crate) fn change_image(&self, path: &Path, svg: bool) -> io::Result<Option<RgbaImage>> {
-        let Some(bytes) = self.change_image_bytes(path, svg)? else {
-            return Ok(None);
-        };
-        decode_change_image(bytes, svg)
-    }
-
-    pub(crate) fn change_image_bytes(&self, path: &Path, svg: bool) -> io::Result<Option<Vec<u8>>> {
+    pub(crate) fn change_image(&self, path: &Path, svg: bool) -> io::Result<Option<EncodedImage>> {
         self.check_root()?;
         let mut file = self.open_file_unchecked_root(path)?;
-        let limit = if probe_image(&mut file)?.is_some() {
-            MAX_IMAGE_BYTES
-        } else if svg {
-            MAX_SVG_BYTES
-        } else {
-            return Ok(None);
-        };
-        image_bytes(file, limit).map(Some)
+        match probe_image(&mut file)? {
+            Some(format) => EncodedImage::read(file, format).map(Some),
+            None if svg => Ok(Some(EncodedImage::svg(image_bytes(file, MAX_SVG_BYTES)?))),
+            None => Ok(None),
+        }
     }
 }
 
@@ -64,10 +94,6 @@ pub(crate) fn image_format(header: &[u8]) -> Option<ImageFormat> {
     }
 }
 
-pub(super) fn decode_image(file: File, format: ImageFormat) -> io::Result<RgbaImage> {
-    decode_bytes(image_bytes(file, MAX_IMAGE_BYTES)?, format, MAX_PIXELS)
-}
-
 fn image_bytes(file: File, limit: u64) -> io::Result<Vec<u8>> {
     let length = file.metadata()?.len();
     if length > limit {
@@ -80,14 +106,6 @@ fn image_bytes(file: File, limit: u64) -> io::Result<Vec<u8>> {
         return Err(too_large());
     }
     Ok(bytes)
-}
-
-pub(crate) fn decode_change_image(bytes: Vec<u8>, svg: bool) -> io::Result<Option<RgbaImage>> {
-    match image_format(&bytes) {
-        Some(format) => decode_bytes(bytes, format, MAX_PIXELS).map(Some),
-        None if svg => svg_image(&bytes).map(Some),
-        None => Ok(None),
-    }
 }
 
 pub(super) fn raster_image_with_limit(
@@ -198,6 +216,10 @@ mod tests {
     use super::*;
     use ::image::{ExtendedColorType, ImageEncoder, Rgb, RgbImage, codecs::png::PngEncoder};
     use std::io::{Seek, Write};
+
+    fn decode_image(file: File, format: ImageFormat) -> io::Result<RgbaImage> {
+        EncodedImage::read(file, format)?.decode()
+    }
 
     #[test]
     fn detects_and_decodes_png_pixels_without_a_path_extension() {

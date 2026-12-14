@@ -1,6 +1,75 @@
-use crate::storage::AppSettings;
+use crate::{files::EncodedImage, storage::AppSettings};
 use gpui_kit::{base::ScrollbarHandle, component::input::EditorState, *};
-use std::{cell::Cell, path::Path, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    collections::VecDeque,
+    io,
+    path::Path,
+    rc::Rc,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+#[derive(Clone)]
+pub(super) struct ImagePreview {
+    pub image: Arc<RenderImage>,
+    pub size: (u32, u32),
+}
+
+struct CachedImage {
+    digest: [u8; 32],
+    edge: u32,
+    result: Arc<OnceLock<Result<ImagePreview, io::ErrorKind>>>,
+}
+
+pub(super) fn cached_image(source: EncodedImage, edge: u32) -> io::Result<ImagePreview> {
+    static CACHE: Mutex<VecDeque<CachedImage>> = Mutex::new(VecDeque::new());
+    let digest = source.digest();
+    let slot = {
+        let mut cache = CACHE.lock().unwrap();
+        let entry = cache
+            .iter()
+            .position(|entry| entry.digest == digest && entry.edge == edge)
+            .and_then(|index| cache.remove(index))
+            .unwrap_or_else(|| CachedImage {
+                digest,
+                edge,
+                result: Arc::default(),
+            });
+        let slot = entry.result.clone();
+        cache.push_front(entry);
+        slot
+    };
+    // Only requests for the same content and size wait for one another.
+    if let Some(result) = slot.get() {
+        return result.clone().map_err(Into::into);
+    }
+    let result = slot.get_or_init(|| {
+        let rgba = source.decode().map_err(|error| error.kind())?;
+        Ok(ImagePreview {
+            size: rgba.dimensions(),
+            image: raster_render_image(rgba, edge),
+        })
+    });
+    trim_images(&mut CACHE.lock().unwrap(), 64 * 1024 * 1024);
+    result.clone().map_err(Into::into)
+}
+
+fn trim_images(cache: &mut VecDeque<CachedImage>, mut remaining: usize) {
+    let mut count = 0;
+    cache.retain(|entry| match entry.result.get() {
+        None => true,
+        Some(Err(_)) => false,
+        Some(Ok(preview)) => {
+            count += 1;
+            let bytes = preview.image.as_bytes(0).unwrap().len();
+            if count > 128 || bytes > remaining {
+                return false;
+            }
+            remaining -= bytes;
+            true
+        }
+    });
+}
 
 pub(super) fn raster_render_image(mut rgba: ::image::RgbaImage, max_edge: u32) -> Arc<RenderImage> {
     if rgba.width() > max_edge || rgba.height() > max_edge {
@@ -9,8 +78,8 @@ pub(super) fn raster_render_image(mut rgba: ::image::RgbaImage, max_edge: u32) -
             .into_rgba8();
     }
     // GPUI's sprite atlas takes BGRA.
-    for pixel in rgba.pixels_mut() {
-        pixel.0.swap(0, 2);
+    for [red, _, blue, _] in rgba.as_chunks_mut::<4>().0 {
+        std::mem::swap(red, blue);
     }
     Arc::new(RenderImage::new([::image::Frame::new(rgba)]))
 }
@@ -154,5 +223,37 @@ impl ScrollbarHandle for HorizontalPan {
     fn content_size(&self) -> Size<Pixels> {
         let viewport = self.viewport_bounds().size;
         size(viewport.width + self.limit(), viewport.height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, CachedImage, EncodedImage, VecDeque, cached_image, trim_images};
+
+    #[test]
+    fn concurrent_image_previews_share_only_matching_sizes() {
+        let load = |edge| {
+            let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"/>"#;
+            cached_image(EncodedImage::svg(svg.to_vec()), edge).unwrap()
+        };
+        let full = std::thread::scope(|scope| {
+            let other = scope.spawn(|| load(16));
+            let preview = load(16);
+            assert!(Arc::ptr_eq(&preview.image, &other.join().unwrap().image));
+            preview
+        });
+        let small = load(8);
+        assert_eq!(small.size, (16, 8));
+        assert_eq!(small.image.size(0).width.0, 8);
+        assert!(!Arc::ptr_eq(&full.image, &small.image));
+
+        let mut cache = VecDeque::from([small, full].map(|preview| CachedImage {
+            digest: [0; 32],
+            edge: preview.image.size(0).width.0 as u32,
+            result: Arc::new(Ok(preview).into()),
+        }));
+        trim_images(&mut cache, 16 * 8 * 4);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache[0].edge, 8);
     }
 }

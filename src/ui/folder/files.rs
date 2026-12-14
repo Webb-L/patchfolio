@@ -5,7 +5,7 @@ use crate::{
         DirectoryEntry, EntryKind, FilePreview, FileScope, ListedEntry, SearchHit, TextDocument,
         svg_path,
     },
-    ui::{context_menu, diff::syntax, preview::raster_render_image, theme},
+    ui::{context_menu, diff::syntax, preview::cached_image, theme},
 };
 use gpui_kit::{
     base::Toolbar,
@@ -76,6 +76,14 @@ impl Document {
 }
 
 impl DocumentContent {
+    fn same_snapshot(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text(a), Self::Text(b)) => a.same_snapshot(b),
+            (Self::Image(a, _), Self::Image(b, _)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     fn original(&self) -> Option<&TextDocument> {
         match self {
             Self::Text(document) => Some(document),
@@ -86,9 +94,17 @@ impl DocumentContent {
     fn read(scope: &FileScope, path: &Path, cancel: &AtomicBool) -> io::Result<Arc<Self>> {
         let content = match scope.preview(path)? {
             FilePreview::Text(document) => Self::Text(document),
-            FilePreview::Image(rgba) => {
-                let size = rgba.dimensions();
-                Self::Image(raster_render_image(rgba, 2048), size)
+            FilePreview::Image(source) => {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                match cached_image(source, 2048) {
+                    Ok(preview) => Self::Image(preview.image, preview.size),
+                    Err(err) if err.kind() == io::ErrorKind::FileTooLarge => {
+                        Self::External("files_image_large")
+                    }
+                    Err(_) => Self::External("files_image_invalid"),
+                }
             }
             FilePreview::Large(excerpt) => Self::Large(
                 excerpt.and_then(|text| syntax::preview(path, &text, cancel)),
@@ -96,7 +112,6 @@ impl DocumentContent {
             ),
             FilePreview::External => Self::External("files_external"),
             FilePreview::ImageTooLarge => Self::External("files_image_large"),
-            FilePreview::InvalidImage => Self::External("files_image_invalid"),
         };
         Ok(Arc::new(content))
     }
@@ -1737,10 +1752,7 @@ impl FolderView {
                     return;
                 }
                 if let Ok(current) = &updated
-                    && current
-                        .original()
-                        .zip(original.original())
-                        .is_some_and(|(current, original)| current.same_snapshot(original))
+                    && current.same_snapshot(&original)
                 {
                     cx.notify();
                     return;
